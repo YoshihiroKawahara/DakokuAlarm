@@ -75,6 +75,10 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private var pendingPunch: PunchTime.Kind?
     private var retries = 0
     private var target = Settings.punchURL
+    /// 打刻サイトにログイン済みのページが一度でも出たか。
+    private var sessionReady = false
+    /// ログインが済んだら開くページ。
+    private var afterLogin: URL?
     private var dialogOpen = false
 
     private static let hook = """
@@ -108,12 +112,19 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         punched = nil
         pendingPunch = nil
         Task {
-            await SessionCookieVault.restore(into: cookieStore)
-            await SessionCookieVault.dropPunchSiteCookies(from: cookieStore)
+            // 最初の1回だけ、古いセッションを捨ててログインからやり直す。
+            // @SID=null の直リンクは、セッションがないとログインへ回らず「タイムアウト」になるので、
+            // 先に就労メインページでログインを済ませてから開く。
+            afterLogin = nil
+            if !sessionReady {
+                await SessionCookieVault.restore(into: cookieStore)
+                await SessionCookieVault.dropPunchSiteCookies(from: cookieStore)
+                if url.absoluteString.contains("@SID=") { afterLogin = url }
+            }
             loadError = nil
             retrying = false
             retries = 0
-            webView.load(URLRequest(url: url))
+            webView.load(URLRequest(url: afterLogin == nil ? url : Settings.mainPage))
         }
     }
 
@@ -161,6 +172,13 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         retries = 0
         retrying = false
+        if webView.url?.host == Settings.punchURL.host {
+            sessionReady = true
+            if let next = afterLogin {
+                afterLogin = nil
+                webView.load(URLRequest(url: next))
+            }
+        }
         Task { await SessionCookieVault.save(from: cookieStore) }
     }
 
@@ -173,7 +191,9 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
             let url = target
             Task {
                 try? await Task.sleep(for: .seconds(2))
-                if url == target && retrying { webView.load(URLRequest(url: url)) }
+                if url == target && retrying {
+                    webView.load(URLRequest(url: afterLogin == nil ? url : Settings.mainPage))
+                }
             }
         } else {
             retrying = false
