@@ -1,6 +1,6 @@
 name: DakokuAlarm
 options:
-  bundleIdPrefix: jp.example   # 自分の識別子に変える
+  bundleIdPrefix: jp.kawahara
   deploymentTarget:
     iOS: "26.0"
 targets:
@@ -13,6 +13,9 @@ targets:
       properties:
         CFBundleDisplayName: 打刻アラーム
         UILaunchScreen: {}
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         NSAlarmKitUsageDescription: 始業前と終業後に打刻のアラームを鳴らします。
         NSCalendarsFullAccessUsageDescription: 予定から始業と終業の時刻を推定します。
@@ -27,7 +30,7 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: ""   # Apple Developer の Team ID（10桁）を入れると、xcodegen のたびに選び直さずに済む
+        DEVELOPMENT_TEAM: AS6JH3FM7X
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"

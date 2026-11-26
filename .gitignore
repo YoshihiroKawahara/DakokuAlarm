@@ -1,0 +1,8 @@
+# XcodeGen が作るもの
+DakokuAlarm.xcodeproj/
+Info.plist
+
+.DS_Store
+xcuserdata/
+DerivedData/
+*.zip

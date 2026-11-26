@@ -17,7 +17,7 @@ enum SessionCookieVault {
 
     @MainActor
     static func save(from store: WKHTTPCookieStore) async {
-        let cookies = await store.allCookies().filter { $0.isSessionOnly }
+        let cookies = await store.allCookies().filter { $0.isSessionOnly && !isForPunchSite($0) }
         let saved = cookies.map {
             Saved(name: $0.name, value: $0.value, domain: $0.domain, path: $0.path,
                   secure: $0.isSecure, httpOnly: $0.isHTTPOnly)
@@ -45,17 +45,36 @@ enum SessionCookieVault {
             if let cookie = HTTPCookie(properties: props) { await store.setCookie(cookie) }
         }
     }
+
+    /// 打刻サイト自身の Cookie を消す。古いセッション ID が残っていると、サイトはログインへ回さずに
+    /// 「タイムアウト」の画面を出す。UTokyo アカウント側の Cookie は残す。
+    @MainActor
+    static func dropPunchSiteCookies(from store: WKHTTPCookieStore) async {
+        for cookie in await store.allCookies() where isForPunchSite(cookie) {
+            await store.deleteCookie(cookie)
+        }
+    }
+
+    /// 打刻サイトへ送られる Cookie か。
+    private static func isForPunchSite(_ cookie: HTTPCookie) -> Bool {
+        guard let host = Settings.punchURL.host else { return false }
+        let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+        return host == domain || host.hasSuffix("." + domain)
+    }
 }
 
 /// 打刻ページを表示し、打刻ボタンが押されたことを検知する。
 @MainActor
 final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-    @Published var punchDetected = false
+    /// 打刻ボタンが押されたと判断したら、その種類が入る。
+    @Published var punched: PunchTime.Kind?
     @Published var loadError: String?
+    @Published var retrying = false
     let webView: WKWebView
 
-    private var pendingPunch = false
+    private var pendingPunch: PunchTime.Kind?
     private var retries = 0
+    private var target = Settings.punchURL
     private var dialogOpen = false
 
     private static let hook = """
@@ -84,14 +103,21 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         webView.allowsBackForwardNavigationGestures = true
     }
 
-    func load() {
+    func load(_ url: URL) {
+        target = url
+        punched = nil
+        pendingPunch = nil
         Task {
             await SessionCookieVault.restore(into: cookieStore)
+            await SessionCookieVault.dropPunchSiteCookies(from: cookieStore)
             loadError = nil
+            retrying = false
             retries = 0
-            webView.load(URLRequest(url: Settings.punchURL))
+            webView.load(URLRequest(url: url))
         }
     }
+
+    func reload() { load(target) }
 
     func saveCookies() async {
         await SessionCookieVault.save(from: cookieStore)
@@ -106,9 +132,16 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     // MARK: 打刻の検知
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        // 自己申告のページにも「出勤」「退勤」の文字があるので、打刻ページでだけ検知する。
         guard let text = message.body as? String,
-              Settings.punchKeywords.contains(where: text.contains) else { return }
-        pendingPunch = true
+              webView.url?.absoluteString.contains("srwtimerec") == true else { return }
+        if ["出勤", "出社"].contains(where: text.contains) {
+            pendingPunch = .start
+        } else if ["退勤", "退社"].contains(where: text.contains) {
+            pendingPunch = .end
+        } else {
+            return
+        }
         confirmPunchSoon()
     }
 
@@ -116,9 +149,9 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private func confirmPunchSoon() {
         Task {
             try? await Task.sleep(for: .seconds(3))
-            if pendingPunch && !dialogOpen {
-                pendingPunch = false
-                punchDetected = true
+            if let kind = pendingPunch, !dialogOpen {
+                pendingPunch = nil
+                punched = kind
             }
         }
     }
@@ -127,19 +160,23 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         retries = 0
+        retrying = false
         Task { await SessionCookieVault.save(from: cookieStore) }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
-        // VPN がつながった直後は通信がまだ通らないことがあるので、2秒おきに10回まで試す。
-        if retries < 10 {
+        // VPN がつながった直後は通信がまだ通らないことがあるので、2秒おきに5回まで試す。
+        if retries < 5 {
             retries += 1
+            retrying = true
+            let url = target
             Task {
                 try? await Task.sleep(for: .seconds(2))
-                webView.load(URLRequest(url: Settings.punchURL))
+                if url == target && retrying { webView.load(URLRequest(url: url)) }
             }
         } else {
+            retrying = false
             loadError = error.localizedDescription
         }
     }
@@ -160,8 +197,8 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         present(message, cancellable: true) { [weak self] ok in
-            if let self, self.pendingPunch {
-                if ok { self.confirmPunchSoon() } else { self.pendingPunch = false }
+            if let self, self.pendingPunch != nil {
+                if ok { self.confirmPunchSoon() } else { self.pendingPunch = nil }
             }
             completionHandler(ok)
         }

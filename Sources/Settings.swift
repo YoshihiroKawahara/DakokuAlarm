@@ -2,9 +2,38 @@ import Foundation
 
 /// UserDefaults に置く設定。キーは SwiftUI 側の @AppStorage と共有する。
 enum Settings {
-    static let punchURL = URL(string: "https://ut-ppsweb.adm.u-tokyo.ac.jp/cws/srwtimerec?RelayStateRedirect=true")!
-    /// このどれかを含むボタンが押されたら「打刻した」とみなす。実際の画面に合わせて調整する。
-    static let punchKeywords = ["出勤", "退勤", "出社", "退社"]
+    static let punchURL = URL(string: "https://ut-ppsweb.adm.u-tokyo.ac.jp/cws/srwtimerec")!
+
+    // 就労管理システムの各ページ。打刻ページ以外は @SID=null の直リンクで、開けるかは実機で未確認。
+    // 開けない場合は「就労メインページ」からたどる。
+    private static let cws = "https://ut-ppsweb.adm.u-tokyo.ac.jp/cws/cws?"
+    private static func page(_ sub: String, _ form: String) -> URL {
+        URL(string: "\(cws)@SID=null&@SUB=\(sub)&@SN=\(sub)&@FN=\(form)")!
+    }
+    static let selfReportStart = page("root.cws.shuro.application.srw_app_gi02", "form_srw_app")
+    static let selfReportEnd = page("root.cws.shuro.application.srw_app_gi03", "form_srw_app")
+    static let timesheet = page("root.cws.shuro.personal.term_kinmu_input", "form_shuro")
+    static let requests = page("root.cws.shuro.personal.srw_app", "form_shuro")
+    static let mainPage = URL(string: "\(cws)%40SC=sr")!
+
+    struct Page: Identifiable {
+        let title: String
+        let detail: String
+        let icon: String
+        let url: URL
+        var id: URL { url }
+    }
+    static let punchPage = Page(title: "打刻", detail: "出勤・退勤を記録する", icon: "clock.badge.checkmark", url: punchURL)
+    /// 打刻できなかったときと、確認に使うページ。
+    static let otherPages = [
+        Page(title: "自己申告記録（出勤）", detail: "打刻できなかった日の出勤時刻を登録", icon: "sunrise", url: selfReportStart),
+        Page(title: "自己申告記録（退勤）", detail: "打刻できなかった日の退勤時刻を登録", icon: "sunset", url: selfReportEnd),
+        Page(title: "勤務表", detail: "記録を確認。打刻の反映は約10分後", icon: "tablecells", url: timesheet),
+        Page(title: "就労申請", detail: "休暇、在宅勤務、取消など", icon: "doc.text", url: requests),
+        Page(title: "就労メインページ", detail: "上のページが開けないときの入口", icon: "house", url: mainPage),
+    ]
+    /// アラームの再通知までの分数
+    static let retryMinutes = 15
     /// 選べるアラーム音。file は Sources/Sounds の wav 名、空は iPhone の標準音。
     static let sounds: [(file: String, label: String)] = [
         ("", "標準"), ("chime", "チャイム"), ("beep", "ビープ"), ("bell", "ベル"), ("soft", "やさしい"),
@@ -23,9 +52,12 @@ enum Settings {
             "fallbackEnd": 18 * 60,
             "skipKeywords": "出張",
             "alarmSound": "",
+            "repeatAlarm": true,
+            "excludeKeywords": "兼業",
         ])
     }
 
+    static var repeatAlarm: Bool { d.bool(forKey: "repeatAlarm") }
     static var alarmSound: String { d.string(forKey: "alarmSound") ?? "" }
     static var lastRefreshed: Date? {
         get { d.object(forKey: "lastRefreshed") as? Date }
@@ -39,12 +71,15 @@ enum Settings {
     static var fallbackStart: Int { d.integer(forKey: "fallbackStart") }
     static var fallbackEnd: Int { d.integer(forKey: "fallbackEnd") }
 
-    /// 終日または長時間の予定の題名にこの語があれば、その日は鳴らさない（カンマ区切り）。
-    static var skipKeywords: [String] {
-        (d.string(forKey: "skipKeywords") ?? "")
+    private static func words(_ key: String) -> [String] {
+        (d.string(forKey: key) ?? "")
             .components(separatedBy: CharacterSet(charactersIn: ",、 "))
             .filter { !$0.isEmpty }
     }
+    /// 終日または長時間の予定の題名にこの語があれば、その日は鳴らさない（カンマ区切り）。
+    static var skipKeywords: [String] { words("skipKeywords") }
+    /// 題名にこの語がある予定は、始業・終業の計算に数えない（兼業など）。
+    static var excludeKeywords: [String] { words("excludeKeywords") }
     /// カレンダー名にこの語があれば祝日カレンダーとみなす。
     static let holidayCalendarWords = ["祝日", "holiday"]
 
@@ -52,9 +87,10 @@ enum Settings {
         get { Set(d.stringArray(forKey: "excludedCalendars") ?? []) }
         set { d.set(Array(newValue), forKey: "excludedCalendars") }
     }
-    static var pendingPunch: Bool {
-        get { d.bool(forKey: "pendingPunch") }
-        set { d.set(newValue, forKey: "pendingPunch") }
+    /// アラームのボタンから渡される「出勤 / 退勤」。アプリが前面に来たら打刻画面を開く合図。
+    static var pendingPunch: String? {
+        get { d.string(forKey: "pendingPunchKind") }
+        set { d.set(newValue, forKey: "pendingPunchKind") }
     }
 }
 

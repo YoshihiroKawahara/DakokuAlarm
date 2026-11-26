@@ -11,8 +11,14 @@ struct OpenPunchIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "打刻する"
     static var openAppWhenRun = true
 
+    /// "start"（出勤）か "end"（退勤）
+    @Parameter(title: "種類") var kind: String
+
+    init() { self.kind = PunchTime.Kind.start.rawValue }
+    init(kind: PunchTime.Kind) { self.kind = kind.rawValue }
+
     func perform() async throws -> some IntentResult {
-        Settings.pendingPunch = true
+        Settings.pendingPunch = kind
         await MainActor.run { NotificationCenter.default.post(name: .punchRequested, object: nil) }
         return .result()
     }
@@ -38,7 +44,7 @@ enum AlarmScheduler {
 
         for time in times {
             let alert = AlarmPresentation.Alert(
-                title: time.kind == .start ? "出勤の打刻" : "退勤の打刻",
+                title: time.isRetry ? "\(time.label)の打刻がまだです" : "\(time.label)の打刻",
                 stopButton: AlarmButton(text: "あとで", textColor: .white, systemImageName: "xmark"),
                 secondaryButton: AlarmButton(text: "打刻する", textColor: .white, systemImageName: "clock.badge.checkmark"),
                 secondaryButtonBehavior: .custom)
@@ -50,7 +56,7 @@ enum AlarmScheduler {
                 schedule: .fixed(time.date),
                 attributes: attributes,
                 stopIntent: nil,
-                secondaryIntent: OpenPunchIntent(),
+                secondaryIntent: OpenPunchIntent(kind: time.kind),
                 sound: sound)
             _ = try? await manager.schedule(id: UUID(), configuration: config)
         }

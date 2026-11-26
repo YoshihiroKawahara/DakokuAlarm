@@ -25,16 +25,36 @@ struct DakokuAlarmApp: App {
     }
 }
 
+private func timeText(_ date: Date) -> String {
+    date.formatted(date: .omitted, time: .shortened)
+}
+
+private func dayLabel(_ date: Date) -> String {
+    let cal = Calendar.current
+    if cal.isDateInToday(date) { return "今日" }
+    if cal.isDateInTomorrow(date) { return "明日" }
+    return date.formatted(.dateTime.month().day().weekday())
+}
+
+private func minutesOfDay(_ date: Date) -> Int {
+    let cal = Calendar.current
+    return cal.component(.hour, from: date) * 60 + cal.component(.minute, from: date)
+}
+
+private let cardBackground = Color(.secondarySystemGroupedBackground)
+
 // MARK: - ホーム
 
-/// ホーム。次のアラームを大きく見せ、打刻ボタンを親指の届く下端に置く。設定は歯車の奥。
+/// ホーム。上から「今日の打刻の状態」「今後の日ごとの予定」「打刻できなかったとき」。
+/// いちばん使う打刻ボタンは、親指の届く下端に固定する。
 struct ContentView: View {
     @EnvironmentObject private var flow: PunchFlow
     @Environment(\.scenePhase) private var scenePhase
-    @State private var times: [PunchTime] = []
+    @State private var week: [DayInfo] = []
     @State private var ready = true
     @State private var lastRefreshed = Settings.lastRefreshed
     @State private var showSettings = false
+    @State private var editing: DayInfo?
     @AppStorage("vpnName") private var vpnName = ""
 
     var body: some View {
@@ -49,9 +69,10 @@ struct ContentView: View {
                     if vpnName.isEmpty {
                         notice("VPN の接続名が未設定です", icon: "network", action: "設定する") { showSettings = true }
                     }
-                    nextCard
-                    if days.count > 0 { upcomingCard }
-                    Text("アプリを開いたときに7日先まで決め直します。最終更新 \(lastRefreshed?.formatted(.dateTime.month().day().hour().minute()) ?? "なし")")
+                    if let today = week.first { todayCard(today) }
+                    if week.count > 1 { weekCard }
+                    linksCard
+                    Text("アラームはアプリを開いたときに7日先まで決め直します。最終更新 \(lastRefreshed?.formatted(.dateTime.month().day().hour().minute()) ?? "なし")")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -70,7 +91,7 @@ struct ContentView: View {
             .refreshable { await refresh() }
             .safeAreaInset(edge: .bottom) {
                 Button { flow.start() } label: {
-                    Label("打刻する", systemImage: "clock.badge.checkmark")
+                    Label("\(PunchLog.suggested.label)を打刻", systemImage: "clock.badge.checkmark")
                         .font(.title3.bold())
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -83,13 +104,21 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings, onDismiss: { Task { await refresh() } }) {
                 SettingsView()
             }
+            .sheet(item: $editing, onDismiss: { Task { await refresh() } }) { info in
+                DaySheet(day: info.day)
+            }
         }
         .task { await refresh() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await refresh() } }
         }
         .onChange(of: flow.isPresented) { _, presented in
-            if presented { showSettings = false }
+            if presented {
+                showSettings = false
+                editing = nil
+            } else {
+                Task { await refresh() }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
             Task { await refresh() }
@@ -104,48 +133,173 @@ struct ContentView: View {
         }
     }
 
-    private var nextCard: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("次のアラーム").font(.subheadline).foregroundStyle(.secondary)
-            if let next = times.first {
-                Text(next.date.formatted(date: .omitted, time: .shortened))
-                    .font(.system(size: 60, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                Text("\(dayLabel(next.date))・\(next.label)の打刻").font(.headline)
-            } else {
-                Text("予定なし").font(.largeTitle.bold()).padding(.vertical, 4)
-                Text("今後7日間に、対象になる予定がありません。").font(.subheadline).foregroundStyle(.secondary)
+    // MARK: 今日
+
+    private func todayCard(_ today: DayInfo) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("今日").font(.title2.bold())
+                    Text("\(today.day.formatted(.dateTime.month().day().weekday()))・\(today.reason)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("変更") { editing = today }.font(.subheadline.bold())
             }
+            statusRow(.start, alarm: today.start, icon: "sunrise.fill")
+            Divider()
+            statusRow(.end, alarm: today.end, icon: "sunset.fill")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(20)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-        .accessibilityElement(children: .combine)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 20))
     }
 
-    private var upcomingCard: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(days.enumerated()), id: \.element.day) { index, d in
-                if index > 0 { Divider() }
-                HStack {
-                    Text(dayLabel(d.day)).frame(maxWidth: .infinity, alignment: .leading)
-                    timeChip("出勤", d.start)
-                    timeChip("退勤", d.end)
+    /// 出勤・退勤それぞれの今日の状態。打刻済み / アラーム待ち / 未打刻 / アラームなし。
+    private func statusRow(_ kind: PunchTime.Kind, alarm: Date?, icon: String) -> some View {
+        let logged = PunchLog.time(kind)
+        let missed = logged == nil && (alarm.map { $0 < Date() } ?? false)
+        return HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(Color.orange).frame(width: 28)
+            Text(kind.label).font(.headline)
+            Spacer()
+            if let logged {
+                Label("\(timeText(logged)) 打刻済み", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(Color.green)
+            } else if missed {
+                Button("自己申告") {
+                    flow.open(kind == .start ? Settings.selfReportStart : Settings.selfReportEnd)
                 }
-                .padding(.vertical, 12)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Label("未打刻", systemImage: "exclamationmark.circle.fill").foregroundStyle(Color.orange)
+            } else if let alarm {
+                Label(timeText(alarm), systemImage: "bell").foregroundStyle(Color.secondary).monospacedDigit()
+            } else {
+                Text("アラームなし").foregroundStyle(Color.secondary)
+            }
+            Menu {
+                if logged == nil {
+                    Button("打刻済みにする（PC などで打刻した）", systemImage: "checkmark") {
+                        PunchLog.set(kind, Date())
+                        Task { await refresh() }
+                    }
+                } else {
+                    Button("打刻済みの印を消す", systemImage: "arrow.uturn.backward", role: .destructive) {
+                        PunchLog.set(kind, nil)
+                        Task { await refresh() }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 32, height: 32)
+            }
+            .accessibilityLabel("\(kind.label)の記録を変更")
+        }
+        .font(.subheadline)
+    }
+
+    // MARK: 今後
+
+    private var weekCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("今後の予定").font(.headline).padding(.top, 16).padding(.bottom, 4)
+            Text("日をタップすると、勤務・休みや時刻を変えられます。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 6)
+            ForEach(Array(week.dropFirst())) { day in
+                Divider()
+                Button { editing = day } label: { dayRow(day) }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("勤務にする", systemImage: "briefcase") { quickSet(day, work: true) }
+                        Button("休みにする", systemImage: "moon.zzz") { quickSet(day, work: false) }
+                        if day.manual != nil {
+                            Button("自動に戻す", systemImage: "arrow.uturn.backward") { quickSet(day, work: nil) }
+                        }
+                    }
             }
         }
         .padding(.horizontal, 20)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .padding(.bottom, 6)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func dayRow(_ day: DayInfo) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(dayLabel(day.day)).font(.body.weight(.medium))
+                HStack(spacing: 4) {
+                    if day.manual != nil { Image(systemName: "hand.point.up.left.fill") }
+                    Text(day.reason).lineLimit(1)
+                }
+                .font(.caption)
+                .foregroundStyle(day.manual != nil ? Color.accentColor : Color.secondary)
+            }
+            Spacer()
+            if day.rings {
+                timeChip("出勤", day.start)
+                timeChip("退勤", day.end)
+            } else {
+                Text("休み").foregroundStyle(.secondary)
+            }
+            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 
     private func timeChip(_ label: String, _ date: Date?) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
             Text(label).font(.caption2).foregroundStyle(.secondary)
-            Text(date?.formatted(date: .omitted, time: .shortened) ?? "—").monospacedDigit()
+            Text(date.map(timeText) ?? "—").monospacedDigit()
         }
-        .frame(width: 64, alignment: .trailing)
+        .frame(width: 58, alignment: .trailing)
         .accessibilityElement(children: .combine)
+    }
+
+    /// 長押しメニューからの切り替え。勤務にするときは、自動の時刻か「いつもの時刻」で始める。
+    private func quickSet(_ day: DayInfo, work: Bool?) {
+        switch work {
+        case .some(true):
+            Overrides.setDay(day.day, DayOverride(
+                work: true,
+                start: day.autoStart.map(minutesOfDay) ?? Settings.fallbackStart,
+                end: day.autoEnd.map(minutesOfDay) ?? Settings.fallbackEnd))
+        case .some(false):
+            Overrides.setDay(day.day, DayOverride(work: false))
+        case .none:
+            Overrides.setDay(day.day, nil)
+        }
+        Task { await refresh() }
+    }
+
+    // MARK: 打刻できなかったとき
+
+    private var linksCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("打刻できなかったとき・確認").font(.headline).padding(.top, 16).padding(.bottom, 6)
+            ForEach(Settings.otherPages) { page in
+                Divider()
+                Button { flow.open(page.url) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: page.icon).frame(width: 28).foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(page.title)
+                            Text(page.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 11)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 6)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private func notice(_ text: String, icon: String, action: String, perform: @escaping () -> Void) -> some View {
@@ -158,28 +312,121 @@ struct ContentView: View {
         .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    /// 日ごとにまとめた出勤・退勤のアラーム時刻。
-    private var days: [(day: Date, start: Date?, end: Date?)] {
-        let cal = Calendar.current
-        let groups = Dictionary(grouping: times) { cal.startOfDay(for: $0.date) }
-        return groups.keys.sorted().map { day in
-            let list = groups[day] ?? []
-            return (day, list.first { $0.kind == .start }?.date, list.first { $0.kind == .end }?.date)
-        }
-    }
-
-    private func dayLabel(_ date: Date) -> String {
-        let cal = Calendar.current
-        if cal.isDateInToday(date) { return "今日" }
-        if cal.isDateInTomorrow(date) { return "明日" }
-        return date.formatted(.dateTime.month().day().weekday())
-    }
-
     private func refresh() async {
-        times = await Refresher.reschedule()
+        await Refresher.reschedule()
         let alarmOK = await AlarmScheduler.authorize()
         ready = Planner.hasAccess && alarmOK
+        week = Planner.week()
         lastRefreshed = Settings.lastRefreshed
+    }
+}
+
+// MARK: - 1日の設定
+
+/// その日を「自動 / 勤務 / 休み」から選び、時刻と、数える予定を変える。変更はすぐ保存する。
+struct DaySheet: View {
+    enum Mode: Hashable { case auto, work, off }
+
+    let day: Date
+    @Environment(\.dismiss) private var dismiss
+    @State private var info: DayInfo
+    @State private var mode: Mode
+    @State private var start: Date
+    @State private var end: Date
+
+    init(day: Date) {
+        self.day = day
+        let info = Planner.dayInfo(day)
+        _info = State(initialValue: info)
+        _mode = State(initialValue: info.manual == nil ? .auto : (info.manual == true ? .work : .off))
+        _start = State(initialValue: info.start ?? info.autoStart ?? day.addingTimeInterval(Double(Settings.fallbackStart) * 60))
+        _end = State(initialValue: info.end ?? info.autoEnd ?? day.addingTimeInterval(Double(Settings.fallbackEnd) * 60))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("この日の扱い", selection: $mode) {
+                        Text("自動").tag(Mode.auto)
+                        Text("勤務").tag(Mode.work)
+                        Text("休み").tag(Mode.off)
+                    }
+                    .pickerStyle(.segmented)
+                } footer: {
+                    switch mode {
+                    case .auto: Text("カレンダーの予定から決めます。")
+                    case .work: Text("予定がなくても、下の時刻に鳴らします。")
+                    case .off: Text("出張や休暇など。この日は鳴らしません。")
+                    }
+                }
+
+                Section("アラーム") {
+                    switch mode {
+                    case .auto:
+                        if let s = info.autoStart, let e = info.autoEnd {
+                            LabeledContent("出勤", value: timeText(s))
+                            LabeledContent("退勤", value: timeText(e))
+                        } else {
+                            Text("鳴らしません（\(info.autoReason)）").foregroundStyle(.secondary)
+                        }
+                    case .work:
+                        DatePicker("出勤", selection: $start, displayedComponents: .hourAndMinute)
+                        DatePicker("退勤", selection: $end, displayedComponents: .hourAndMinute)
+                    case .off:
+                        Text("鳴らしません").foregroundStyle(.secondary)
+                    }
+                }
+
+                if !info.events.isEmpty {
+                    Section {
+                        ForEach(info.events) { event in
+                            Toggle(isOn: Binding(
+                                get: { event.counted },
+                                set: { on in
+                                    var all = Overrides.events
+                                    all[event.id] = on
+                                    Overrides.events = all
+                                    info = Planner.dayInfo(day)
+                                })) {
+                                HStack(spacing: 10) {
+                                    Circle().fill(Color(cgColor: event.color)).frame(width: 10, height: 10)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(event.title).lineLimit(2)
+                                        Text("\(timeText(event.start))〜\(timeText(event.end))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .monospacedDigit()
+                                    }
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("勤務として数える予定")
+                    } footer: {
+                        Text("オフにした予定は、出勤・退勤の時刻の計算から外します（兼業など）。毎回外したい予定は、設定の「数えない予定」に題名の語を登録します。")
+                    }
+                }
+            }
+            .navigationTitle(day.formatted(.dateTime.month().day().weekday(.wide)))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完了") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onChange(of: mode) { _, _ in save() }
+        .onChange(of: start) { _, _ in save() }
+        .onChange(of: end) { _, _ in save() }
+    }
+
+    private func save() {
+        switch mode {
+        case .auto: Overrides.setDay(day, nil)
+        case .work: Overrides.setDay(day, DayOverride(work: true, start: minutesOfDay(start), end: minutesOfDay(end)))
+        case .off: Overrides.setDay(day, DayOverride(work: false))
+        }
+        info = Planner.dayInfo(day)
     }
 }
 
@@ -197,22 +444,40 @@ struct SettingsView: View {
     @AppStorage("fallbackStart") private var fallbackStart = 8 * 60 + 50
     @AppStorage("fallbackEnd") private var fallbackEnd = 18 * 60
     @AppStorage("skipKeywords") private var skipKeywords = "出張"
+    @AppStorage("excludeKeywords") private var excludeKeywords = "兼業"
+    @AppStorage("repeatAlarm") private var repeatAlarm = true
     @AppStorage("alarmSound") private var alarmSound = ""
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("鳴らす時刻") {
+                Section {
                     Stepper("出勤: 最初の予定の \(leadMinutes) 分前", value: $leadMinutes, in: 0...60, step: 5)
                     Stepper("退勤: 最後の予定の \(trailMinutes) 分後", value: $trailMinutes, in: 0...120, step: 5)
+                    Toggle("打刻するまで \(Settings.retryMinutes) 分後にもう一度", isOn: $repeatAlarm)
+                } header: {
+                    Text("鳴らす時刻")
+                } footer: {
+                    Text("日ごとの変更は、ホームでその日をタップします。")
+                }
+                Section {
                     NavigationLink("対象のカレンダー") { CalendarPicker() }
+                    LabeledContent("数えない予定") {
+                        TextField("兼業", text: $excludeKeywords).multilineTextAlignment(.trailing)
+                    }
+                } header: {
+                    Text("勤務として数える予定")
+                } footer: {
+                    Text("題名にこの語を含む予定は、時刻の計算から外します。カンマ区切りで複数指定できます。")
                 }
                 Section {
                     Toggle("予定がない日も鳴らす", isOn: $useFallback)
-                    if useFallback {
-                        DatePicker("出勤", selection: minutesBinding($fallbackStart), displayedComponents: .hourAndMinute)
-                        DatePicker("退勤", selection: minutesBinding($fallbackEnd), displayedComponents: .hourAndMinute)
-                    }
+                    DatePicker("いつもの出勤", selection: minutesBinding($fallbackStart), displayedComponents: .hourAndMinute)
+                    DatePicker("いつもの退勤", selection: minutesBinding($fallbackEnd), displayedComponents: .hourAndMinute)
+                } header: {
+                    Text("予定がない日")
+                } footer: {
+                    Text("「いつもの時刻」は、日ごとに手動で「勤務」にしたときの初期値にも使います。")
                 }
                 Section {
                     Toggle("土日", isOn: $skipWeekends)
@@ -223,7 +488,7 @@ struct SettingsView: View {
                 } header: {
                     Text("鳴らさない日")
                 } footer: {
-                    Text("終日または8時間以上の予定の題名にこの語を含む日は鳴らしません。カンマ区切りで複数指定できます。")
+                    Text("終日または8時間以上の予定の題名にこの語を含む日は鳴らしません。")
                 }
                 Section("アラーム音") {
                     Picker("音", selection: $alarmSound) {
@@ -246,9 +511,7 @@ struct SettingsView: View {
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完了") { dismiss() }
-                }
+                ToolbarItem(placement: .confirmationAction) { Button("完了") { dismiss() } }
             }
         }
         .onDisappear { player?.stop() }
@@ -267,7 +530,7 @@ struct SettingsView: View {
         let cal = Calendar.current
         return Binding(
             get: { cal.startOfDay(for: Date()).addingTimeInterval(Double(minutes.wrappedValue) * 60) },
-            set: { minutes.wrappedValue = cal.component(.hour, from: $0) * 60 + cal.component(.minute, from: $0) })
+            set: { minutes.wrappedValue = minutesOfDay($0) })
     }
 }
 
@@ -297,8 +560,8 @@ struct CalendarPicker: View {
 
 // MARK: - 打刻画面
 
-/// アラームから開く全画面。上に今の時刻、下（親指の届く範囲）に3つの手順を置く。
-/// 次に押すべき手順だけを色で強調する。
+/// アラームから開く全画面。上に「出勤 / 退勤」と今の時刻、下（親指の届く範囲）に3つの手順。
+/// 次に押すべき手順だけを色で強調する。どの手順もいつでも押せる。
 struct PunchScreen: View {
     @EnvironmentObject private var flow: PunchFlow
     @StateObject private var web = PunchWebModel()
@@ -308,19 +571,23 @@ struct PunchScreen: View {
         Group {
             if flow.showWeb { webPage } else { panel }
         }
-        .onChange(of: flow.showWeb) { _, show in
-            if show { web.load() }
+        .onChange(of: flow.request, initial: true) { _, _ in
+            if flow.showWeb { web.load(flow.page) }
         }
-        .onChange(of: web.punchDetected) { _, detected in
-            guard detected else { return }
+        .onChange(of: web.punched) { _, kind in
+            guard let kind else { return }
+            PunchLog.set(kind, Date())
+            Task { await Refresher.reschedule() }       // 今日の残りのアラームと再通知を消す
             countdown = Task {
                 try? await Task.sleep(for: .seconds(5))
-                if !Task.isCancelled { disconnect() }
+                if !Task.isCancelled { finish() }
             }
         }
-        .sensoryFeedback(.success, trigger: web.punchDetected) { _, detected in detected }
+        .sensoryFeedback(.success, trigger: web.punched) { _, kind in kind != nil }
         .onDisappear { web.teardown() }
     }
+
+    // MARK: 手順
 
     private var panel: some View {
         VStack(spacing: 0) {
@@ -337,31 +604,42 @@ struct PunchScreen: View {
                 vpnPill
             }
             Spacer()
+            Picker("種類", selection: $flow.kind) {
+                Text("出勤").tag(PunchTime.Kind.start)
+                Text("退勤").tag(PunchTime.Kind.end)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 220)
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                VStack(spacing: 2) {
-                    Text(context.date.formatted(.dateTime.month().day().weekday()))
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                    Text(context.date.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 80, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .minimumScaleFactor(0.5)
-                        .lineLimit(1)
-                }
+                Text(timeText(context.date))
+                    .font(.system(size: 80, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+            }
+            if let logged = PunchLog.time(flow.kind) {
+                Label("\(flow.kind.label)は \(timeText(logged)) に打刻済み", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.green)
             }
             Spacer()
             VStack(spacing: 12) {
                 step(1, "VPN に接続",
-                     flow.vpnUp ? "接続済み" : "Cisco アプリが開きます。つながったら、ここに戻ります。",
+                     flow.vpnUp ? "接続済み" : "UTokyo Wi-Fi なら不要です。Cisco アプリが開くので、つながったら自分でこのアプリに戻ってください。",
                      done: flow.vpnUp, highlight: !flow.vpnUp) { flow.connectVPN() }
-                step(2, "打刻ページを開く", "出勤・退勤のボタンを押します。",
-                     done: false, highlight: flow.vpnUp) { flow.showWeb = true }
+                step(2, "打刻ページを開く", "「\(flow.kind.label)」のボタンを押します。",
+                     done: false, highlight: flow.vpnUp) { flow.open(Settings.punchURL) }
                 step(3, "VPN を切断", "打刻を検知すると自動で切断します。",
                      done: false, highlight: false) { disconnect() }
+                Button("打刻できなかった場合は、自己申告で登録") { flow.open(flow.selfReportURL) }
+                    .font(.footnote)
+                    .padding(.top, 4)
             }
         }
         .padding(20)
     }
+
+    // MARK: アプリ内ブラウザ
 
     private var webPage: some View {
         VStack(spacing: 0) {
@@ -373,40 +651,72 @@ struct PunchScreen: View {
                     Label("戻る", systemImage: "chevron.left").frame(minHeight: 44)
                 }
                 Spacer()
+                Menu {
+                    ForEach([Settings.punchPage] + Settings.otherPages) { page in
+                        Button(page.title, systemImage: page.icon) { flow.open(page.url) }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(pageTitle).font(.headline)
+                        Image(systemName: "chevron.down").font(.caption.bold())
+                    }
+                    .frame(minHeight: 44)
+                }
+                Spacer()
                 vpnPill
             }
             .padding(.horizontal, 16)
-            if web.punchDetected {
+
+            if let kind = web.punched {
                 HStack {
-                    Label("打刻を検知しました。5秒後に VPN を切断します。", systemImage: "checkmark.circle.fill")
+                    Label("\(kind.label)を打刻しました。5秒後に\(flow.vpnUp ? " VPN を切断します" : "閉じます")。",
+                          systemImage: "checkmark.circle.fill")
                         .font(.footnote)
                     Spacer()
-                    Button("切断しない") {
+                    Button("このまま開いておく") {
                         countdown?.cancel()
-                        web.punchDetected = false
+                        web.punched = nil
                     }
                     .font(.footnote.bold())
                 }
                 .padding(12)
                 .background(Color.green.opacity(0.2))
             }
-            if let error = web.loadError {
+            if web.retrying || web.loadError != nil {
                 VStack(spacing: 8) {
-                    Text("ページを開けませんでした").font(.headline)
-                    Text("VPN がつながっているか確認してください。").font(.subheadline)
-                    Text(error).font(.footnote).foregroundStyle(.secondary)
-                    Button("再読み込み") { web.load() }.buttonStyle(.bordered)
+                    if web.retrying {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("つながりません。もう一度試しています…").font(.subheadline)
+                        }
+                    } else {
+                        Text("ページを開けませんでした").font(.headline)
+                    }
+                    Text("学外では VPN が必要です。").font(.footnote).foregroundStyle(.secondary)
+                    HStack {
+                        if !flow.vpnUp { Button("VPN に接続") { flow.connectVPN() }.buttonStyle(.borderedProminent) }
+                        Button("再読み込み") { web.reload() }.buttonStyle(.bordered)
+                    }
                 }
+                .frame(maxWidth: .infinity)
                 .padding()
+                .background(Color.orange.opacity(0.12))
             }
             WebViewHost(webView: web.webView)
-            Button { disconnect() } label: {
-                Text("VPN を切断して終了").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+            Button { finish() } label: {
+                Text(flow.vpnUp ? "VPN を切断して終了" : "閉じる")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
         }
+    }
+
+    private var pageTitle: String {
+        ([Settings.punchPage] + Settings.otherPages).first { $0.url == flow.page }?.title ?? "ページ"
     }
 
     private var vpnPill: some View {
@@ -444,9 +754,23 @@ struct PunchScreen: View {
         .buttonStyle(.plain)
     }
 
+    /// 終わり方。VPN がつながっていれば切断し、そうでなければ（UTokyo Wi-Fi など）そのまま閉じる。
+    private func finish() {
+        if flow.vpnUp { disconnect() } else { close() }
+    }
+
+    private func close() {
+        countdown?.cancel()
+        web.punched = nil
+        Task {
+            await web.saveCookies()
+            flow.close()
+        }
+    }
+
     private func disconnect() {
         countdown?.cancel()
-        web.punchDetected = false
+        web.punched = nil
         Task {
             await web.saveCookies()
             flow.disconnectVPN()

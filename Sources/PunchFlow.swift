@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 打刻画面の進行管理。VPN 接続・打刻ページ・VPN 切断は、それぞれ別のボタンで行う。
+/// 打刻画面の進行管理。VPN 接続・ページを開く・VPN 切断は、それぞれ別の操作で行う。
 /// 自動では先へ進まない。VPN の状態は表示用に1秒おきに確認するだけ。
 @MainActor
 final class PunchFlow: ObservableObject {
@@ -9,12 +9,18 @@ final class PunchFlow: ObservableObject {
     @Published var showWeb = false
     @Published var vpnUp = false
     @Published var message: String?
+    /// いま打刻しようとしている種類（出勤 / 退勤）
+    @Published var kind: PunchTime.Kind = .start
+    /// アプリ内ブラウザで開くページ。request が増えるたびに読み込み直す。
+    @Published var page: URL = Settings.punchURL
+    @Published var request = 0
+
     private var timer: Timer?
     private var closeWhenDown = false
 
     init() {
         NotificationCenter.default.addObserver(forName: .punchRequested, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.start() }
+            Task { @MainActor in self?.startPending() }
         }
     }
 
@@ -27,10 +33,14 @@ final class PunchFlow: ObservableObject {
         }
     }
 
-    /// 打刻画面を出す。
-    func start() {
-        Settings.pendingPunch = false
-        guard !isPresented else { return }
+    /// 打刻画面を出す。kind を省くと、今日の記録と時刻から出勤か退勤かを決める。
+    func start(kind: PunchTime.Kind? = nil) {
+        Settings.pendingPunch = nil
+        if isPresented {
+            if let kind { self.kind = kind }
+            return
+        }
+        self.kind = kind ?? PunchLog.suggested
         showWeb = false
         closeWhenDown = false
         vpnUp = Self.vpnIsUp
@@ -41,12 +51,25 @@ final class PunchFlow: ObservableObject {
         }
     }
 
+    /// アプリ内ブラウザでページを開く。打刻画面が出ていなければ出す。
+    func open(_ url: URL) {
+        if !isPresented { start() }
+        page = url
+        showWeb = true
+        request += 1
+    }
+
+    /// 打刻できなかったときに使う自己申告のページ
+    var selfReportURL: URL { kind == .start ? Settings.selfReportStart : Settings.selfReportEnd }
+
     func connectVPN() {
         guard !Settings.vpnName.isEmpty else {
             message = "設定で VPN の接続名を入力してください。"
             return
         }
         closeWhenDown = false
+        // 接続では onsuccess も onerror も付けない。付けると Cisco は接続が終わる前に
+        // このアプリへ戻してしまう。接続できたら利用者が自分で戻る。
         callCisco("connect", items: [("name", Settings.vpnName)])
     }
 
@@ -54,7 +77,7 @@ final class PunchFlow: ObservableObject {
     func disconnectVPN() {
         showWeb = false
         closeWhenDown = true
-        callCisco("disconnect", items: [])
+        callCisco("disconnect", items: [("onsuccess", "dakoku://vpn-ok"), ("onerror", "dakoku://vpn-error")])
     }
 
     func close() {
@@ -67,13 +90,24 @@ final class PunchFlow: ObservableObject {
 
     /// Cisco アプリからの戻り。
     func handleCallback(_ url: URL) {
-        if url.host == "vpn-error" { message = "Cisco アプリがエラーを返しました。Cisco アプリで状態を確認してください。" }
         tick()
+        guard url.host == "vpn-error" else { return }
+        // Cisco は切断できていてもエラーを返すことがある。少し待って、まだつながっているときだけ知らせる。
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            tick()
+            if vpnUp { message = "VPN を切断できていないようです。Cisco アプリで状態を確認してください。" }
+        }
     }
 
     func appBecameActive() {
-        if Settings.pendingPunch { start() }
+        startPending()
         tick()
+    }
+
+    private func startPending() {
+        guard let raw = Settings.pendingPunch else { return }
+        start(kind: PunchTime.Kind(rawValue: raw))
     }
 
     private func tick() {
@@ -83,8 +117,7 @@ final class PunchFlow: ObservableObject {
 
     private func callCisco(_ action: String, items: [(String, String)]) {
         func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
-        let all = items + [("onsuccess", "dakoku://vpn-ok"), ("onerror", "dakoku://vpn-error")]
-        let query = all.map { "\($0.0)=\(enc($0.1))" }.joined(separator: "&")
+        let query = items.map { "\($0.0)=\(enc($0.1))" }.joined(separator: "&")
         guard let url = URL(string: "anyconnect://\(action)?\(query)") else { return }
         UIApplication.shared.open(url) { [weak self] ok in
             guard !ok else { return }
