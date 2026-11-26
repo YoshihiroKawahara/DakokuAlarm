@@ -1,0 +1,194 @@
+import Security
+import SwiftUI
+import WebKit
+
+/// セッション Cookie（期限なしで、アプリ終了時に消えるもの）をキーチェーンに退避する。
+/// 期限つきの Cookie は WKWebView が自分で保持するので対象外。
+enum SessionCookieVault {
+    private struct Saved: Codable {
+        var name, value, domain, path: String
+        var secure, httpOnly: Bool
+    }
+    private static let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "dakoku.cookies",
+        kSecAttrAccount as String: "session",
+    ]
+
+    @MainActor
+    static func save(from store: WKHTTPCookieStore) async {
+        let cookies = await store.allCookies().filter { $0.isSessionOnly }
+        let saved = cookies.map {
+            Saved(name: $0.name, value: $0.value, domain: $0.domain, path: $0.path,
+                  secure: $0.isSecure, httpOnly: $0.isHTTPOnly)
+        }
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    @MainActor
+    static func restore(into store: WKHTTPCookieStore) async {
+        var get = query
+        get[kSecReturnData as String] = true
+        var result: AnyObject?
+        guard SecItemCopyMatching(get as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let saved = try? JSONDecoder().decode([Saved].self, from: data) else { return }
+        for s in saved {
+            var props: [HTTPCookiePropertyKey: Any] = [.name: s.name, .value: s.value, .domain: s.domain, .path: s.path]
+            if s.secure { props[.secure] = "TRUE" }
+            if s.httpOnly { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+            if let cookie = HTTPCookie(properties: props) { await store.setCookie(cookie) }
+        }
+    }
+}
+
+/// 打刻ページを表示し、打刻ボタンが押されたことを検知する。
+@MainActor
+final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    @Published var punchDetected = false
+    @Published var loadError: String?
+    let webView: WKWebView
+
+    private var pendingPunch = false
+    private var retries = 0
+    private var dialogOpen = false
+
+    private static let hook = """
+    (function(){
+      if (window.__dakokuHooked) return; window.__dakokuHooked = true;
+      document.addEventListener('click', function(e){
+        var el = e.target && e.target.closest ? e.target.closest('button,input,a,[onclick],[role=button]') : null;
+        if (!el) return;
+        var img = el.querySelector ? el.querySelector('img') : null;
+        var t = (el.innerText || el.value || el.title || (img && img.alt) || '').trim().slice(0, 40);
+        if (t) window.webkit.messageHandlers.dakoku.postMessage(t);
+      }, true);
+    })();
+    """
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.userContentController.addUserScript(
+            WKUserScript(source: Self.hook, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        webView = WKWebView(frame: .zero, configuration: config)
+        super.init()
+        config.userContentController.add(self, name: "dakoku")
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+    }
+
+    func load() {
+        Task {
+            await SessionCookieVault.restore(into: cookieStore)
+            loadError = nil
+            retries = 0
+            webView.load(URLRequest(url: Settings.punchURL))
+        }
+    }
+
+    func saveCookies() async {
+        await SessionCookieVault.save(from: cookieStore)
+    }
+
+    func teardown() {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "dakoku")
+    }
+
+    private var cookieStore: WKHTTPCookieStore { webView.configuration.websiteDataStore.httpCookieStore }
+
+    // MARK: 打刻の検知
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let text = message.body as? String,
+              Settings.punchKeywords.contains(where: text.contains) else { return }
+        pendingPunch = true
+        confirmPunchSoon()
+    }
+
+    /// 押してから3秒待つ。その間に確認ダイアログでキャンセルされたら取り消す。
+    private func confirmPunchSoon() {
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if pendingPunch && !dialogOpen {
+                pendingPunch = false
+                punchDetected = true
+            }
+        }
+    }
+
+    // MARK: WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        retries = 0
+        Task { await SessionCookieVault.save(from: cookieStore) }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        // VPN がつながった直後は通信がまだ通らないことがあるので、2秒おきに10回まで試す。
+        if retries < 10 {
+            retries += 1
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                webView.load(URLRequest(url: Settings.punchURL))
+            }
+        } else {
+            loadError = error.localizedDescription
+        }
+    }
+
+    // MARK: WKUIDelegate（別ウィンドウと JavaScript のダイアログ）
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        present(message, cancellable: false) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        present(message, cancellable: true) { [weak self] ok in
+            if let self, self.pendingPunch {
+                if ok { self.confirmPunchSoon() } else { self.pendingPunch = false }
+            }
+            completionHandler(ok)
+        }
+    }
+
+    private func present(_ message: String, cancellable: Bool, done: @escaping (Bool) -> Void) {
+        var top = webView.window?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        guard let top else { done(!cancellable); return }
+        dialogOpen = true
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        if cancellable {
+            alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { [weak self] _ in
+                self?.dialogOpen = false
+                done(false)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+            self?.dialogOpen = false
+            done(true)
+        })
+        top.present(alert, animated: true)
+    }
+}
+
+struct WebViewHost: UIViewRepresentable {
+    let webView: WKWebView
+    func makeUIView(context: Context) -> WKWebView { webView }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
