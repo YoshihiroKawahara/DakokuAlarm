@@ -9,6 +9,8 @@ struct PunchTime: Identifiable {
     let kind: Kind
     /// 打刻しないまま過ぎたときの再通知
     var isRetry = false
+    /// 職場に着いたことによるアラーム
+    var isArrival = false
     var id: String { "\(kind.rawValue)-\(date.timeIntervalSince1970)" }
     var label: String { kind.label }
 }
@@ -125,6 +127,8 @@ struct DayInfo: Identifiable {
     var autoEnd: Date?
     var autoReason: String
     var events: [DayEvent]
+    /// 土日・祝日・出張・手動の休みなど、打刻しない日か。予定がないだけの日は含めない。
+    var dayOff = false
     var id: Date { day }
     var rings: Bool { start != nil || end != nil }
 }
@@ -150,6 +154,10 @@ enum Planner {
     /// これから鳴らすアラーム。今日すでに打刻した種類は入れない。
     static func plan(now: Date = Date()) -> [PunchTime] {
         var out: [PunchTime] = []
+        // 職場に着いたときのアラーム（Geofence が時刻を入れる）。
+        if let at = Settings.geoPrompt, at > now, PunchLog.time(.start) == nil {
+            out.append(PunchTime(date: at, kind: .start, isArrival: true))
+        }
         for (offset, day) in week().enumerated() {
             for (kind, date) in [(PunchTime.Kind.start, day.start), (.end, day.end)] {
                 guard let date else { continue }
@@ -191,13 +199,17 @@ enum Planner {
         // カレンダーから自動で決める。
         var autoStart: Date?
         var autoEnd: Date?
+        var dayOff = false
         let autoReason: String
         if Settings.skipWeekends && cal.isDateInWeekend(dayStart) {
             autoReason = "土日"
+            dayOff = true
         } else if Settings.skipHolidays, let holiday = all.first(where: isHoliday) {
             autoReason = "祝日（\(holiday.title ?? "")）"
+            dayOff = true
         } else if let trip = all.first(where: isTrip) {
             autoReason = "\(trip.title ?? "出張")"
+            dayOff = true
         } else if let first = counted.map(\.start).min(), let last = counted.map(\.end).max() {
             autoStart = first.addingTimeInterval(-Double(Settings.leadMinutes) * 60)
             autoEnd = last.addingTimeInterval(Double(Settings.trailMinutes) * 60)
@@ -211,11 +223,13 @@ enum Planner {
         }
 
         var info = DayInfo(day: dayStart, start: autoStart, end: autoEnd, reason: autoReason, manual: nil,
-                           autoStart: autoStart, autoEnd: autoEnd, autoReason: autoReason, events: events)
+                           autoStart: autoStart, autoEnd: autoEnd, autoReason: autoReason, events: events,
+                           dayOff: dayOff)
 
         // 手動の指定があれば、それを優先する。
         if let manual = Overrides.day(dayStart) {
             info.manual = manual.work
+            info.dayOff = !manual.work
             if manual.work {
                 info.start = manual.start.map { dayStart.addingTimeInterval(Double($0) * 60) }
                 info.end = manual.end.map { dayStart.addingTimeInterval(Double($0) * 60) }

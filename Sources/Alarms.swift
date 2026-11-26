@@ -44,7 +44,8 @@ enum AlarmScheduler {
                 Settings.soundFile(Settings.alarmSound, kind: time.kind, retry: time.isRetry)
                     .map { .named("\($0).wav") } ?? .default
             let alert = AlarmPresentation.Alert(
-                title: time.isRetry ? "\(time.label)の打刻がまだです" : "\(time.label)の打刻",
+                title: time.isArrival ? "職場に到着・\(time.label)の打刻"
+                    : time.isRetry ? "\(time.label)の打刻がまだです" : "\(time.label)の打刻",
                 stopButton: AlarmButton(text: "あとで", textColor: .white, systemImageName: "xmark"),
                 secondaryButton: AlarmButton(text: "打刻する", textColor: .white, systemImageName: "clock.badge.checkmark"),
                 secondaryButtonBehavior: .custom)
@@ -76,6 +77,7 @@ enum Refresher {
         let task = Task { @MainActor () -> [PunchTime] in
             _ = await previous?.value
             guard await Planner.requestAccess(), await AlarmScheduler.authorize() else { return [] }
+            if PunchLog.time(.end) != nil { Geofence.shared.cancelExitPrompt() }
             let times = Planner.plan()
             await AlarmScheduler.replaceAll(with: times)
             Settings.lastRefreshed = Date()

@@ -19,6 +19,8 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSAlarmKitUsageDescription: 始業前と終業後に打刻のアラームを鳴らします。
         NSCalendarsFullAccessUsageDescription: 予定から始業と終業の時刻を推定します。
+        NSLocationWhenInUseUsageDescription: 職場の位置を地図で決めるために使います。
+        NSLocationAlwaysAndWhenInUseUsageDescription: 職場に出入りしたときに打刻を促すために使います。測位を続けることはなく、位置を記録や送信することもありません。
         LSApplicationQueriesSchemes: [anyconnect]
         CFBundleURLTypes:
           - CFBundleURLName: dakoku

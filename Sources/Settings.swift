@@ -50,6 +50,8 @@ enum Settings {
             "trailMinutes": 30,
             "skipWeekends": true,
             "skipHolidays": true,
+            "geoEnabled": false,
+            "geoExitAfter": 16 * 60,
             "useFallback": false,
             "fallbackStart": 8 * 60 + 50,
             "fallbackEnd": 18 * 60,
@@ -97,6 +99,33 @@ enum Settings {
     static var skipKeywords: [String] { words("skipKeywords") }
     /// 題名にこの語がある予定は、始業・終業の計算に数えない（兼業など）。
     static var excludeKeywords: [String] { words("excludeKeywords") }
+    // MARK: 職場への出入り（Geofence）
+
+    static var geoEnabled: Bool { d.bool(forKey: "geoEnabled") }
+    /// この時刻（0時からの分）より前に職場を出ても、退勤は促さない。
+    static var geoExitAfter: Int { d.integer(forKey: "geoExitAfter") }
+    /// 職場を出てから促すまでの分数。その間に戻れば促さない。
+    static let geoExitDelay = 15
+    static var workplaces: [Workplace] {
+        get { d.data(forKey: "workplaces").flatMap { try? JSONDecoder().decode([Workplace].self, from: $0) } ?? [] }
+        set { d.set(try? JSONEncoder().encode(newValue), forKey: "workplaces") }
+    }
+    /// いま中にいる職場の id。
+    static var geoInside: [String] {
+        get { d.stringArray(forKey: "geoInside") ?? [] }
+        set { d.set(newValue, forKey: "geoInside") }
+    }
+    /// 職場に着いたときのアラームを鳴らす時刻。
+    static var geoPrompt: Date? {
+        get { d.object(forKey: "geoPrompt") as? Date }
+        set { d.set(newValue, forKey: "geoPrompt") }
+    }
+    /// 着いたときのアラームを最後に出した日（1日1回にするため）。
+    static var geoPromptedDay: String? {
+        get { d.string(forKey: "geoPromptedDay") }
+        set { d.set(newValue, forKey: "geoPromptedDay") }
+    }
+
     /// カレンダー名にこの語があれば祝日カレンダーとみなす。
     static let holidayCalendarWords = ["祝日", "holiday"]
 

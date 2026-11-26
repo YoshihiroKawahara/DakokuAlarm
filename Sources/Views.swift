@@ -1,9 +1,34 @@
 import AVFoundation
 import EventKit
+import MapKit
 import SwiftUI
+import UserNotifications
 
 /// 画面の向き。ふだんは縦だけ。アプリ内ブラウザを出している間だけ横向きも許す。
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    /// 職場への出入りは、アプリが裏で起こされて届く。受け取る側を起動のたびに用意する。
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        Geofence.registerNotificationActions()
+        Geofence.shared.sync()
+        return true
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let action = response.actionIdentifier
+        DispatchQueue.main.async {
+            if action != UNNotificationDismissActionIdentifier { Geofence.shared.handleNotification(action: action) }
+            completionHandler()
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
     static var allowLandscape = false {
         didSet {
             guard allowLandscape != oldValue else { return }
@@ -522,6 +547,11 @@ struct SettingsView: View {
                 } footer: {
                     Text("オンにした日は、予定があっても鳴らしません。題名に「出張」を含む終日の予定がある日も鳴らしません。")
                 }
+                Section {
+                    NavigationLink("職場の位置") { WorkplaceSettings() }
+                } footer: {
+                    Text("職場に出入りしたときに打刻を促します。")
+                }
                 Section("アラーム音") {
                     Picker("音", selection: $alarmSound) {
                         ForEach(Settings.sounds, id: \.file) { Text($0.label).tag($0.file) }
@@ -599,6 +629,148 @@ struct CalendarPicker: View {
             }
         }
         .navigationTitle("対象のカレンダー")
+    }
+}
+
+// MARK: - 職場の位置
+
+/// 職場への出入りで打刻を促す設定。
+struct WorkplaceSettings: View {
+    @ObservedObject private var geo = Geofence.shared
+    @AppStorage("geoEnabled") private var enabled = false
+    @AppStorage("geoExitAfter") private var exitAfter = 16 * 60
+    @State private var places = Settings.workplaces
+    @State private var editing: Workplace?
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("職場への出入りで促す", isOn: $enabled)
+                if enabled && geo.status != .authorizedAlways {
+                    Label("位置情報の許可を「常に」にしてください", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Button("設定アプリを開く") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                }
+            } footer: {
+                Text("職場に入ったとき、出勤がまだなら全画面のアラームで知らせます（1日1回）。職場を出て\(Settings.geoExitDelay)分戻らず、退勤がまだなら通知で知らせます。休みの日は何もしません。\n打刻したかどうかは、このアプリでの打刻と「打刻済み」の印で判断します。パソコンで打刻した日は促されます。\n位置は出入りの判定にだけ使います。測位を続けることはなく、記録も送信もしません。")
+            }
+            Section("職場") {
+                ForEach(places) { place in
+                    Button { editing = place } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(place.name).foregroundStyle(Color.primary)
+                                Text("半径 \(Int(place.radius)) m").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    places.remove(atOffsets: offsets)
+                    save()
+                }
+                Button("職場を追加", systemImage: "plus") {
+                    // 初期位置は本郷キャンパス。地図で動かす。
+                    editing = Workplace(name: places.isEmpty ? "職場" : "職場 \(places.count + 1)",
+                                        latitude: 35.7127, longitude: 139.7621, radius: 200)
+                }
+            }
+            Section {
+                DatePicker("退勤を促し始める時刻", selection: Binding(
+                    get: { Calendar.current.startOfDay(for: Date()).addingTimeInterval(Double(exitAfter) * 60) },
+                    set: { exitAfter = minutesOfDay($0) }), displayedComponents: .hourAndMinute)
+            } footer: {
+                Text("この時刻より前に職場を出ても、退勤は促しません（昼の外出など）。")
+            }
+        }
+        .navigationTitle("職場の位置")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: enabled) { _, on in
+            if on { geo.requestAccess() }
+            geo.sync()
+        }
+        .sheet(item: $editing) { place in
+            WorkplaceEditor(place: place) { saved in
+                if let index = places.firstIndex(where: { $0.id == saved.id }) {
+                    places[index] = saved
+                } else {
+                    places.append(saved)
+                }
+                save()
+            }
+        }
+    }
+
+    private func save() {
+        Settings.workplaces = places
+        geo.sync()
+    }
+}
+
+/// 職場1件の編集。地図をタップして中心を決め、スライダーで半径を決める。
+struct WorkplaceEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var place: Workplace
+    @State private var camera: MapCameraPosition
+    private let onSave: (Workplace) -> Void
+
+    init(place: Workplace, onSave: @escaping (Workplace) -> Void) {
+        _place = State(initialValue: place)
+        _camera = State(initialValue: .region(MKCoordinateRegion(
+            center: place.coordinate, latitudinalMeters: place.radius * 5, longitudinalMeters: place.radius * 5)))
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                MapReader { proxy in
+                    Map(position: $camera) {
+                        UserAnnotation()
+                        MapCircle(center: place.coordinate, radius: place.radius)
+                            .foregroundStyle(Color.accentColor.opacity(0.2))
+                            .stroke(Color.accentColor, lineWidth: 2)
+                        Marker(place.name, coordinate: place.coordinate)
+                    }
+                    .mapControls {
+                        MapUserLocationButton()
+                        MapCompass()
+                    }
+                    .onTapGesture(coordinateSpace: .local) { point in
+                        guard let c = proxy.convert(point, from: .local) else { return }
+                        place.latitude = c.latitude
+                        place.longitude = c.longitude
+                    }
+                }
+                Form {
+                    Section {
+                        TextField("名前", text: $place.name)
+                        VStack(alignment: .leading) {
+                            Text("半径 \(Int(place.radius)) m")
+                            Slider(value: $place.radius, in: 100...1000, step: 50)
+                        }
+                    } footer: {
+                        Text("地図をタップして、職場の中心を決めます。建物単位の判定はできないので、半径は広めにしてください。")
+                    }
+                }
+                .frame(height: 250)
+            }
+            .navigationTitle("職場")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        onSave(place)
+                        dismiss()
+                    }
+                }
+            }
+        }
     }
 }
 
