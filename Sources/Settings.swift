@@ -12,6 +12,7 @@ enum Settings {
     }
     static let selfReportStart = page("root.cws.shuro.application.srw_app_gi02", "form_srw_app")
     static let selfReportEnd = page("root.cws.shuro.application.srw_app_gi03", "form_srw_app")
+    static let nonWorkHours = page("root.cws.shuro.application.srw_app_gi07", "form_srw_app")
     static let timesheet = page("root.cws.shuro.personal.term_kinmu_input", "form_shuro")
     static let requests = page("root.cws.shuro.personal.srw_app", "form_shuro")
     static let mainPage = URL(string: "\(cws)%40SC=sr")!
@@ -28,6 +29,7 @@ enum Settings {
     static let otherPages = [
         Page(title: "自己申告記録（出勤）", detail: "打刻できなかった日の出勤時刻を登録", icon: "sunrise", url: selfReportStart),
         Page(title: "自己申告記録（退勤）", detail: "打刻できなかった日の退勤時刻を登録", icon: "sunset", url: selfReportEnd),
+        Page(title: "勤務外時間数", detail: "休憩・中抜け・兼業の合計時間を登録", icon: "cup.and.saucer", url: nonWorkHours),
         Page(title: "勤務表", detail: "記録を確認。打刻の反映は約10分後", icon: "tablecells", url: timesheet),
         Page(title: "就労申請", detail: "休暇、在宅勤務、取消など", icon: "doc.text", url: requests),
         Page(title: "就労メインページ", detail: "上のページが開けないときの入口", icon: "house", url: mainPage),
@@ -36,7 +38,7 @@ enum Settings {
     static let retryMinutes = 15
     /// 選べるアラーム音。file は Sources/Sounds の wav 名、空は iPhone の標準音。
     static let sounds: [(file: String, label: String)] = [
-        ("", "標準"), ("chime", "チャイム"), ("beep", "ビープ"), ("bell", "ベル"), ("soft", "やさしい"),
+        ("", "標準"), ("school", "学校のチャイム"), ("chime", "チャイム"), ("beep", "ビープ"), ("bell", "ベル"), ("soft", "やさしい"),
     ]
 
     private static var d: UserDefaults { .standard }
@@ -47,18 +49,32 @@ enum Settings {
             "leadMinutes": 10,
             "trailMinutes": 30,
             "skipWeekends": true,
+            "skipHolidays": true,
             "useFallback": false,
             "fallbackStart": 8 * 60 + 50,
             "fallbackEnd": 18 * 60,
             "skipKeywords": "出張",
             "alarmSound": "",
             "repeatAlarm": true,
+            "webZoomed": true,
             "excludeKeywords": "兼業",
         ])
     }
 
     static var repeatAlarm: Bool { d.bool(forKey: "repeatAlarm") }
+    /// パソコン用のページを、画面幅に縮めずに等倍で見せるか。
+    static var webZoomed: Bool {
+        get { d.bool(forKey: "webZoomed") }
+        set { d.set(newValue, forKey: "webZoomed") }
+    }
     static var alarmSound: String { d.string(forKey: "alarmSound") ?? "" }
+    /// 出勤・退勤・再通知で別の wav を持つ音。ファイル名は「school_start」「school_end_retry」の形。
+    static let soundsByKind: Set<String> = ["school"]
+    /// そのアラームで鳴らす wav 名。nil は iPhone の標準音。
+    static func soundFile(_ name: String, kind: PunchTime.Kind, retry: Bool) -> String? {
+        if name.isEmpty { return nil }
+        return soundsByKind.contains(name) ? "\(name)_\(kind.rawValue)\(retry ? "_retry" : "")" : name
+    }
     static var lastRefreshed: Date? {
         get { d.object(forKey: "lastRefreshed") as? Date }
         set { d.set(newValue, forKey: "lastRefreshed") }
@@ -67,6 +83,7 @@ enum Settings {
     static var leadMinutes: Int { d.integer(forKey: "leadMinutes") }
     static var trailMinutes: Int { d.integer(forKey: "trailMinutes") }
     static var skipWeekends: Bool { d.bool(forKey: "skipWeekends") }
+    static var skipHolidays: Bool { d.bool(forKey: "skipHolidays") }
     static var useFallback: Bool { d.bool(forKey: "useFallback") }
     static var fallbackStart: Int { d.integer(forKey: "fallbackStart") }
     static var fallbackEnd: Int { d.integer(forKey: "fallbackEnd") }

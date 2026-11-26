@@ -39,10 +39,10 @@ enum AlarmScheduler {
         let manager = AlarmManager.shared
         for alarm in (try? manager.alarms) ?? [] { try? manager.cancel(id: alarm.id) }
 
-        let sound: AlertConfiguration.AlertSound =
-            Settings.alarmSound.isEmpty ? .default : .named("\(Settings.alarmSound).wav")
-
         for time in times {
+            let sound: AlertConfiguration.AlertSound =
+                Settings.soundFile(Settings.alarmSound, kind: time.kind, retry: time.isRetry)
+                    .map { .named("\($0).wav") } ?? .default
             let alert = AlarmPresentation.Alert(
                 title: time.isRetry ? "\(time.label)の打刻がまだです" : "\(time.label)の打刻",
                 stopButton: AlarmButton(text: "あとで", textColor: .white, systemImageName: "xmark"),

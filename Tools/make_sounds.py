@@ -90,7 +90,7 @@ def write(name, x):
     spec = np.abs(np.fft.rfft(x))
     freqs = np.fft.rfftfreq(len(x), 1 / SR)
     low = (spec[freqs < 500] ** 2).sum() / (spec ** 2).sum()
-    print(f"{name:6s} {len(x)/SR:5.1f}s  peak {20*np.log10(np.abs(x).max()):6.1f} dBFS  "
+    print(f"{name:18s} {len(x)/SR:5.1f}s  peak {20*np.log10(np.abs(x).max()):6.1f} dBFS  "
           f"centroid {int((spec*freqs).sum()/spec.sum()):5d} Hz  <500Hz {low*100:4.1f}%  "
           f"end {abs(x[-1]):.4f}")
 
@@ -159,6 +159,33 @@ def soft():
     return reverb(buf, 0.25)
 
 
+# 学校のチャイム（ウェストミンスターの鐘）の4つの句。iPhone で鳴るように1オクターブ上げてある。
+F5, G5, A5, C5 = 698.46, 783.99, 880.00, 523.25
+SCHOOL = [(F5, A5, G5, C5), (F5, G5, A5, F5), (A5, F5, G5, C5), (C5, G5, A5, F5)]
+
+
+def school(kind, retry=False):
+    """学校のチャイム: 出勤は前半の2句（上がって終わる）、退勤は後半の2句（下がって始まり、落ち着いて終わる）。
+    再通知は全音高く、速く、最初から大きめに鳴らす。"""
+    bar = [(1, 1.0, 0.9), (2.76, 0.30, 0.35), (5.4, 0.10, 0.12)]
+    phrases = SCHOOL[:2] if kind == "start" else SCHOOL[2:]
+    pitch = 2 ** (2 / 12) if retry else 1.0
+    beat = 0.42 if retry else 0.60
+    buf = np.zeros(int(SR * (19 if retry else 24)))
+    t, i = 0.2, 2 if retry else 0
+    while t + beat * 5 < len(buf) / SR - 1.0:
+        for k, f in enumerate(phrases[i % 2]):
+            place(buf, modal(f * pitch, 2.2, bar), t + beat * k, ramp(i))
+        t += beat * 5.4                        # 句の最後の音を長く響かせる
+        if i % 2 == 1:
+            t += beat * 1.5                    # 2句でひと区切り
+        i += 1
+    return reverb(buf, 0.2)
+
+
 if __name__ == "__main__":
     for name, make in (("chime", chime), ("bell", bell), ("beep", beep), ("soft", soft)):
         write(name, master(make()))
+    for kind in ("start", "end"):
+        write(f"school_{kind}", master(school(kind)))
+        write(f"school_{kind}_retry", master(school(kind, retry=True)))

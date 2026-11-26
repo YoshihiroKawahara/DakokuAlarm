@@ -2,8 +2,31 @@ import AVFoundation
 import EventKit
 import SwiftUI
 
+/// 画面の向き。ふだんは縦だけ。アプリ内ブラウザを出している間だけ横向きも許す。
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    static var allowLandscape = false {
+        didSet {
+            guard allowLandscape != oldValue else { return }
+            for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                var top = scene.keyWindow?.rootViewController
+                while let vc = top {
+                    vc.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    top = vc.presentedViewController
+                }
+                if !allowLandscape { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
+            }
+        }
+    }
+
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        Self.allowLandscape ? .allButUpsideDown : .portrait
+    }
+}
+
 @main
 struct DakokuAlarmApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var flow = PunchFlow()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -55,6 +78,7 @@ struct ContentView: View {
     @State private var lastRefreshed = Settings.lastRefreshed
     @State private var showSettings = false
     @State private var editing: DayInfo?
+    @State private var showRangeOff = false
     @AppStorage("vpnName") private var vpnName = ""
 
     var body: some View {
@@ -107,6 +131,9 @@ struct ContentView: View {
             .sheet(item: $editing, onDismiss: { Task { await refresh() } }) { info in
                 DaySheet(day: info.day)
             }
+            .sheet(isPresented: $showRangeOff, onDismiss: { Task { await refresh() } }) {
+                RangeOffSheet()
+            }
         }
         .task { await refresh() }
         .onChange(of: scenePhase) { _, phase in
@@ -116,6 +143,7 @@ struct ContentView: View {
             if presented {
                 showSettings = false
                 editing = nil
+                showRangeOff = false
             } else {
                 Task { await refresh() }
             }
@@ -202,7 +230,14 @@ struct ContentView: View {
 
     private var weekCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("今後の予定").font(.headline).padding(.top, 16).padding(.bottom, 4)
+            HStack {
+                Text("今後の予定").font(.headline)
+                Spacer()
+                Button("まとめてオフ", systemImage: "airplane") { showRangeOff = true }
+                    .font(.subheadline.bold())
+            }
+            .padding(.top, 16)
+            .padding(.bottom, 4)
             Text("日をタップすると、勤務・休みや時刻を変えられます。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -440,10 +475,10 @@ struct SettingsView: View {
     @AppStorage("leadMinutes") private var leadMinutes = 10
     @AppStorage("trailMinutes") private var trailMinutes = 30
     @AppStorage("skipWeekends") private var skipWeekends = true
+    @AppStorage("skipHolidays") private var skipHolidays = true
     @AppStorage("useFallback") private var useFallback = false
     @AppStorage("fallbackStart") private var fallbackStart = 8 * 60 + 50
     @AppStorage("fallbackEnd") private var fallbackEnd = 18 * 60
-    @AppStorage("skipKeywords") private var skipKeywords = "出張"
     @AppStorage("excludeKeywords") private var excludeKeywords = "兼業"
     @AppStorage("repeatAlarm") private var repeatAlarm = true
     @AppStorage("alarmSound") private var alarmSound = ""
@@ -481,14 +516,11 @@ struct SettingsView: View {
                 }
                 Section {
                     Toggle("土日", isOn: $skipWeekends)
-                    LabeledContent("祝日", value: "常に鳴らさない")
-                    LabeledContent("予定の題名") {
-                        TextField("出張, 休暇", text: $skipKeywords).multilineTextAlignment(.trailing)
-                    }
+                    Toggle("祝日", isOn: $skipHolidays)
                 } header: {
                     Text("鳴らさない日")
                 } footer: {
-                    Text("終日または8時間以上の予定の題名にこの語を含む日は鳴らしません。")
+                    Text("オンにした日は、予定があっても鳴らしません。題名に「出張」を含む終日の予定がある日も鳴らしません。")
                 }
                 Section("アラーム音") {
                     Picker("音", selection: $alarmSound) {
@@ -496,7 +528,18 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
-                    .onChange(of: alarmSound) { _, name in preview(name) }
+                    .onChange(of: alarmSound) { _, name in preview(name, .start) }
+                    if Settings.soundsByKind.contains(alarmSound) {
+                        // 出勤・退勤・再通知で音が違うので、それぞれ試聴できるようにする。
+                        HStack {
+                            Text("試聴")
+                            Spacer()
+                            Button("出勤") { preview(alarmSound, .start) }
+                            Button("退勤") { preview(alarmSound, .end) }
+                            Button("再通知") { preview(alarmSound, .end, retry: true) }
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
                 Section {
                     TextField("接続名", text: $vpnName)
@@ -518,9 +561,10 @@ struct SettingsView: View {
     }
 
     /// 選んだ音を試聴する。標準音はアプリからは再生できない。
-    private func preview(_ name: String) {
+    private func preview(_ name: String, _ kind: PunchTime.Kind, retry: Bool = false) {
         player?.stop()
-        guard let url = Bundle.main.url(forResource: name, withExtension: "wav") else { return }
+        guard let file = Settings.soundFile(name, kind: kind, retry: retry),
+              let url = Bundle.main.url(forResource: file, withExtension: "wav") else { return }
         try? AVAudioSession.sharedInstance().setCategory(.playback)
         player = try? AVAudioPlayer(contentsOf: url)
         player?.play()
@@ -558,6 +602,63 @@ struct CalendarPicker: View {
     }
 }
 
+// MARK: - まとめてオフ
+
+/// 出張などで、続けて何日かのアラームをまとめて止める。7日より先の日も指定できる。
+struct RangeOffSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var from = Calendar.current.startOfDay(for: Date())
+    @State private var to = Calendar.current.startOfDay(for: Date())
+    @State private var offDays = Overrides.offDays
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker("最初の日", selection: $from, in: Calendar.current.startOfDay(for: Date())...,
+                               displayedComponents: .date)
+                    DatePicker("最後の日", selection: $to, in: from..., displayedComponents: .date)
+                } footer: {
+                    Text("この期間は、予定があってもアラームを鳴らしません。")
+                }
+                Section {
+                    Button("この期間のアラームをオフにする") {
+                        Overrides.setDays(from: from, to: to, DayOverride(work: false))
+                        dismiss()
+                    }
+                    Button("この期間を自動に戻す") {
+                        Overrides.setDays(from: from, to: to, nil)
+                        offDays = Overrides.offDays
+                    }
+                }
+                if !offDays.isEmpty {
+                    Section("オフにしている日") {
+                        ForEach(offDays, id: \.self) { day in
+                            HStack {
+                                Text(day.formatted(.dateTime.month().day().weekday()))
+                                Spacer()
+                                Button("自動に戻す") {
+                                    Overrides.setDay(day, nil)
+                                    offDays = Overrides.offDays
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("まとめてオフ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } }
+            }
+            .onChange(of: from) { _, value in
+                if to < value { to = value }
+            }
+        }
+    }
+}
+
 // MARK: - 打刻画面
 
 /// アラームから開く全画面。上に「出勤 / 退勤」と今の時刻、下（親指の届く範囲）に3つの手順。
@@ -574,6 +675,7 @@ struct PunchScreen: View {
         .onChange(of: flow.request, initial: true) { _, _ in
             if flow.showWeb { web.load(flow.page) }
         }
+        .onChange(of: flow.showWeb, initial: true) { _, show in AppDelegate.allowLandscape = show }
         .onChange(of: web.punched) { _, kind in
             guard let kind else { return }
             PunchLog.set(kind, Date())
@@ -584,7 +686,10 @@ struct PunchScreen: View {
             }
         }
         .sensoryFeedback(.success, trigger: web.punched) { _, kind in kind != nil }
-        .onDisappear { web.teardown() }
+        .onDisappear {
+            AppDelegate.allowLandscape = false
+            web.teardown()
+        }
     }
 
     // MARK: 手順
@@ -668,14 +773,23 @@ struct PunchScreen: View {
             .padding(.horizontal, 16)
 
             if let kind = web.punched {
-                HStack {
+                VStack(alignment: .leading, spacing: 8) {
                     Label("\(kind.label)を打刻しました。5秒後に\(flow.vpnUp ? " VPN を切断します" : "閉じます")。",
                           systemImage: "checkmark.circle.fill")
                         .font(.footnote)
-                    Spacer()
-                    Button("このまま開いておく") {
-                        countdown?.cancel()
-                        web.punched = nil
+                    HStack {
+                        // 休憩や中抜けの時間は、退勤のあとに毎日登録する。
+                        if kind == .end {
+                            Button("勤務外時間数を登録") {
+                                countdown?.cancel()
+                                flow.open(Settings.nonWorkHours)
+                            }
+                        }
+                        Spacer()
+                        Button("このまま開いておく") {
+                            countdown?.cancel()
+                            web.punched = nil
+                        }
                     }
                     .font(.footnote.bold())
                 }
@@ -703,6 +817,18 @@ struct PunchScreen: View {
                 .background(Color.orange.opacity(0.12))
             }
             WebViewHost(webView: web.webView)
+                .overlay(alignment: .bottomTrailing) {
+                    if web.shrunk {
+                        Button { web.zoomed.toggle() } label: {
+                            Image(systemName: web.zoomed ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                                .font(.title3)
+                                .frame(width: 48, height: 48)
+                                .background(.thinMaterial, in: Circle())
+                        }
+                        .accessibilityLabel(web.zoomed ? "全体を表示" : "拡大して表示")
+                        .padding(12)
+                    }
+                }
             Button { finish() } label: {
                 Text(flow.vpnUp ? "VPN を切断して終了" : "閉じる")
                     .font(.headline)

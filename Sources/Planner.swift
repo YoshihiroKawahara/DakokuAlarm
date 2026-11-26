@@ -64,6 +64,31 @@ enum Overrides {
         days = all
     }
 
+    /// from から to までの毎日を、まとめて同じ扱いにする（出張など）。nil で自動に戻す。
+    static func setDays(from: Date, to: Date, _ value: DayOverride?) {
+        let cal = Calendar.current
+        let today = key(Date())
+        var all = days.filter { $0.key >= today }
+        var day = cal.startOfDay(for: from)
+        let last = cal.startOfDay(for: to)
+        while day <= last {
+            all[key(day)] = value
+            guard let next = cal.date(byAdding: .day, value: 1, to: day) else { break }
+            day = next
+        }
+        days = all
+    }
+
+    /// 手動で休みにしている、今日以降の日（古い順）。
+    static var offDays: [Date] {
+        let today = key(Date())
+        return days.filter { $0.key >= today && !$0.value.work }.keys.sorted().compactMap { key in
+            let parts = key.split(separator: "-").compactMap { Int($0) }
+            guard parts.count == 3 else { return nil }
+            return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+        }
+    }
+
     /// 予定ごとの手動指定。true = 数える、false = 数えない。
     static var events: [String: Bool] {
         get { (d.dictionary(forKey: "eventOverrides") as? [String: Bool]) ?? [:] }
@@ -169,7 +194,7 @@ enum Planner {
         let autoReason: String
         if Settings.skipWeekends && cal.isDateInWeekend(dayStart) {
             autoReason = "土日"
-        } else if let holiday = all.first(where: isHoliday) {
+        } else if Settings.skipHolidays, let holiday = all.first(where: isHoliday) {
             autoReason = "祝日（\(holiday.title ?? "")）"
         } else if let trip = all.first(where: isTrip) {
             autoReason = "\(trip.title ?? "出張")"

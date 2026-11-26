@@ -15,7 +15,7 @@ targets:
         UILaunchScreen: {}
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
         NSAlarmKitUsageDescription: 始業前と終業後に打刻のアラームを鳴らします。
         NSCalendarsFullAccessUsageDescription: 予定から始業と終業の時刻を推定します。

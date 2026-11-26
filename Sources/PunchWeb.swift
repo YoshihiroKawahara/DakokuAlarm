@@ -70,6 +70,15 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published var punched: PunchTime.Kind?
     @Published var loadError: String?
     @Published var retrying = false
+    /// いまのページが、パソコン用の幅を画面に縮めて表示するものか。
+    @Published var shrunk = false
+    /// 縮めずに等倍で見せるか。はみ出す分は指で動かして見る。
+    @Published var zoomed = Settings.webZoomed {
+        didSet {
+            Settings.webZoomed = zoomed
+            applyZoom(animated: true)
+        }
+    }
     let webView: WKWebView
 
     private var pendingPunch: PunchTime.Kind?
@@ -167,11 +176,35 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
     }
 
+    // MARK: 表示の大きさ
+
+    private func applyZoom(animated: Bool) {
+        let scroll = webView.scrollView
+        // 打刻ページはスマホ用に作られているので、拡大しない。
+        if webView.url?.absoluteString.contains("srwtimerec") == true {
+            shrunk = false
+            scroll.setZoomScale(scroll.minimumZoomScale, animated: false)
+            return
+        }
+        // 最小倍率が1未満なら、幅の広いページを縮めて表示している。
+        shrunk = scroll.minimumZoomScale < 0.99
+        guard shrunk else { return }
+        scroll.setZoomScale(zoomed ? 1 : scroll.minimumZoomScale, animated: animated)
+    }
+
     // MARK: WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         retries = 0
         retrying = false
+        Task {
+            // 表示倍率が決まるのを少し待ってから、左上を起点に拡大する。
+            try? await Task.sleep(for: .milliseconds(300))
+            applyZoom(animated: false)
+            let scroll = webView.scrollView
+            scroll.setContentOffset(CGPoint(x: -scroll.adjustedContentInset.left, y: -scroll.adjustedContentInset.top),
+                                    animated: false)
+        }
         if webView.url?.host == Settings.punchURL.host {
             sessionReady = true
             if let next = afterLogin {
