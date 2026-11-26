@@ -4,7 +4,7 @@
 - iPhone のスピーカーは 500 Hz 以下がほとんど出ないので、基音を 500 Hz〜1.6 kHz、倍音を 2〜4 kHz に置く。
 - 立ち上がりと終わりに数 ms のフェードを付け、クリックノイズを出さない。
 - 最初は小さく、数フレーズかけて大きく・密にする（気づかなければ強くなる）。
-- 4音の聞こえの大きさをそろえ、ピークは -1 dBFS に収める。
+- 全部の音の聞こえの大きさをそろえる。アラームは iPhone 側の音量で大きく鳴るので、音源は控えめ（いちばん大きい所で -20 dBFS）にする。
 - 末尾は無音で終わるので、繰り返し再生されても継ぎ目が出ない。
 """
 import os
@@ -68,7 +68,7 @@ def reverb(x, mix):
     return (1 - mix) * x + mix * wet
 
 
-def master(x, target_db=-10.5, ceiling_db=-1.0, tail=0.6):
+def master(x, target_db=-20.0, ceiling_db=-1.0, tail=0.6):
     """聞こえの大きさ（400 ms の RMS の最大値）をそろえ、ピークを抑え、末尾を無音にする。"""
     win = int(0.4 * SR)
     power = np.convolve(x ** 2, np.ones(win) / win, mode="valid")
@@ -96,7 +96,7 @@ def write(name, x):
 
 
 # だんだん強くする音量（dB）。フレーズごとに1つ使い、最後の値を保つ。
-RAMP = [-14, -10, -6, -3, -1, 0]
+RAMP = [-18, -13, -9, -6, -3, 0]
 
 
 def ramp(i):

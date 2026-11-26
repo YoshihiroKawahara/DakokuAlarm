@@ -45,7 +45,13 @@
 - VPN 状態の表示（`PunchFlow.vpnIsUp`）が Cisco の接続を正しく拾うか。
 - 合成したアラーム音の聴感。
 - 職場への出入りの検知が実際に届くか、遅れはどの程度か。裏で起こされたときにアラームの予約が間に合うか。
-- TestFlight へのアップロード。
+- TestFlight に上げたビルドが処理を通り、iPhone に入れられるか（1.0 (1) を 2026-11-26 にアップロード済み）。
+
+## TestFlight への上げ方
+
+1. `project.yml` の `CURRENT_PROJECT_VERSION` を1つ上げて `xcodegen`。同じ番号は二度上げられない。
+2. `xcodebuild -project DakokuAlarm.xcodeproj -scheme DakokuAlarm -destination 'generic/platform=iOS' -archivePath <出力先>.xcarchive -allowProvisioningUpdates archive`
+3. `xcodebuild -exportArchive -archivePath <出力先>.xcarchive -exportPath <出力先> -exportOptionsPlist <plist> -allowProvisioningUpdates`。plist は method `app-store-connect`、destination `upload`、teamID `AS6JH3FM7X`、signingStyle `automatic`。
 
 ## 書き方
 
