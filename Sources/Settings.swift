@@ -24,21 +24,21 @@ enum Settings {
         let url: URL
         var id: URL { url }
     }
-    static let punchPage = Page(title: "打刻", detail: "出勤・退勤を記録する", icon: "clock.badge.checkmark", url: punchURL)
+    static let punchPage = Page(title: String(localized: "打刻"), detail: String(localized: "出勤・退勤を記録する"), icon: "clock.badge.checkmark", url: punchURL)
     /// 打刻できなかったときと、確認に使うページ。
     static let otherPages = [
-        Page(title: "自己申告記録（出勤）", detail: "打刻できなかった日の出勤時刻を登録", icon: "sunrise", url: selfReportStart),
-        Page(title: "自己申告記録（退勤）", detail: "打刻できなかった日の退勤時刻を登録", icon: "sunset", url: selfReportEnd),
-        Page(title: "勤務外時間数", detail: "休憩・中抜け・兼業の合計時間を登録", icon: "cup.and.saucer", url: nonWorkHours),
-        Page(title: "勤務表", detail: "記録を確認。打刻の反映は約10分後", icon: "tablecells", url: timesheet),
-        Page(title: "就労申請", detail: "休暇、在宅勤務、取消など", icon: "doc.text", url: requests),
-        Page(title: "就労メインページ", detail: "上のページが開けないときの入口", icon: "house", url: mainPage),
+        Page(title: String(localized: "自己申告記録（出勤）"), detail: String(localized: "打刻できなかった日の出勤時刻を登録"), icon: "sunrise", url: selfReportStart),
+        Page(title: String(localized: "自己申告記録（退勤）"), detail: String(localized: "打刻できなかった日の退勤時刻を登録"), icon: "sunset", url: selfReportEnd),
+        Page(title: String(localized: "勤務外時間数"), detail: String(localized: "休憩・中抜け・兼業の合計時間を登録"), icon: "cup.and.saucer", url: nonWorkHours),
+        Page(title: String(localized: "勤務表"), detail: String(localized: "記録を確認。打刻の反映は約10分後"), icon: "tablecells", url: timesheet),
+        Page(title: String(localized: "就労申請"), detail: String(localized: "休暇、在宅勤務、取消など"), icon: "doc.text", url: requests),
+        Page(title: String(localized: "就労メインページ"), detail: String(localized: "上のページが開けないときの入口"), icon: "house", url: mainPage),
     ]
     /// アラームの再通知までの分数
     static let retryMinutes = 15
     /// 選べるアラーム音。file は Sources/Sounds の wav 名、空は iPhone の標準音。
     static let sounds: [(file: String, label: String)] = [
-        ("", "標準"), ("school", "学校のチャイム"), ("chime", "チャイム"), ("beep", "ビープ"), ("bell", "ベル"), ("soft", "やさしい"),
+        ("", String(localized: "標準")), ("school", String(localized: "学校のチャイム")), ("chime", String(localized: "チャイム")), ("beep", String(localized: "ビープ")), ("bell", String(localized: "ベル")), ("soft", String(localized: "やさしい")),
     ]
 
     private static var d: UserDefaults { .standard }
@@ -58,11 +58,11 @@ enum Settings {
             "useFallback": false,
             "fallbackStart": 8 * 60 + 50,
             "fallbackEnd": 18 * 60,
-            "skipKeywords": "出張",
+            "skipKeywords": "",
             "alarmSound": "",
             "repeatAlarm": true,
             "webZoomed": true,
-            "excludeKeywords": "兼業",
+            "excludeKeywords": String(localized: "兼業"),
         ])
     }
 
@@ -108,8 +108,10 @@ enum Settings {
             .components(separatedBy: CharacterSet(charactersIn: ",、 "))
             .filter { !$0.isEmpty }
     }
-    /// 終日または長時間の予定の題名にこの語があれば、その日は鳴らさない（カンマ区切り）。
-    static var skipKeywords: [String] { words("skipKeywords") }
+    /// 終日または長時間の予定の題名にこの語があれば、その日は鳴らさない。
+    /// 予定の題名は画面の言語と関係なく書かれるので、対応する言語の語をすべて見る。
+    static let tripWords = ["出張", "business trip", "出差", "출장"]
+    static var skipKeywords: [String] { tripWords + words("skipKeywords") }
     /// 題名にこの語がある予定は、始業・終業の計算に数えない（兼業など）。
     static var excludeKeywords: [String] { words("excludeKeywords") }
     // MARK: 職場への出入り（Geofence）
@@ -142,7 +144,7 @@ enum Settings {
     }
 
     /// カレンダー名にこの語があれば祝日カレンダーとみなす。
-    static let holidayCalendarWords = ["祝日", "holiday"]
+    static let holidayCalendarWords = ["祝日", "holiday", "节假日", "假日", "공휴일", "휴일"]
 
     static var excludedCalendarIDs: Set<String> {
         get { Set(d.stringArray(forKey: "excludedCalendars") ?? []) }

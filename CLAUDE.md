@@ -37,6 +37,7 @@
 - `Sources/PunchFlow.swift`: 打刻画面の状態と Cisco アプリの呼び出し。
 - `Sources/PunchWeb.swift`: WKWebView、Cookie の退避、打刻の検知。
 - `Sources/Views.swift`: ホーム、1日の設定、設定、打刻画面。
+- `Sources/Localizable.xcstrings`、`Sources/InfoPlist.xcstrings`: 英語・簡体字中国語・韓国語の訳。
 - `Sources/Sounds/*.wav`: アラーム音。「学校のチャイム」だけは出勤・退勤・再通知で別のファイル（`school_start.wav`、`school_end_retry.wav` など）を持つ。`python3 Tools/make_sounds.py` で作り直せる。
 
 ## 未確認のこと
@@ -46,9 +47,10 @@
 - Cookie の退避でログイン回数が実際に減るか。
 - VPN 状態の表示（`PunchFlow.vpnIsUp`）が Cisco の接続を正しく拾うか。
 - 合成したアラーム音の聴感。
+- 英語・中国語・韓国語の表示（ホームはシミュレータで確認済み。ほかの画面、アラーム、通知は未確認）。訳文を母語話者が読んで自然か。
 - 「マナーモードに従う」の通知が、実機で音・ボタンとも期待どおりに出るか。
 - 職場への出入りの検知が実際に届くか、遅れはどの程度か。裏で起こされたときにアラームの予約が間に合うか。
-- TestFlight に上げたビルドが処理を通り、iPhone に入れられるか（1.0 (1) を 2026-11-26、1.0 (2) を 2026-12-01 にアップロード済み）。
+- TestFlight に上げたビルドが処理を通り、iPhone に入れられるか（1.0 (1) を 2026-11-26、1.0 (2) と 1.0 (3) を 2026-12-01 にアップロード済み）。
 
 ## TestFlight への上げ方
 
@@ -58,5 +60,7 @@
 
 ## 書き方
 
-- コメントと画面の文言は日本語。
+- コメントと画面の文言は日本語で書く。日本語が元の言語で、英語・簡体字中国語・韓国語の訳を `Sources/Localizable.xcstrings` に持つ（許可ダイアログの説明とアプリ名は `Sources/InfoPlist.xcstrings`）。
+- 文言を足したら訳も足す。`Text("…")` などに直接書いた文言は自動で訳の対象になるが、`String` として作る文言は `String(localized: "…")` で包まないと訳されない。カタログのキーは、`SWIFT_EMIT_LOC_STRINGS=YES` を付けてビルドし、出てきた `*.stringsdata` を `xcrun xcstringstool sync Sources/Localizable.xcstrings --stringsdata …` に渡すと揃う（`xcodebuild` だけではカタログは更新されない）。
+- 予定の題名やカレンダー名で見分ける語（出張、祝日）は、画面の言語と関係なく全言語分を見る（`Settings.tripWords`、`Settings.holidayCalendarWords`）。打刻ページのボタン表記（`PunchTime.Kind.siteLabel`）は、ページが日本語なので訳さない。
 - Swift 5 モード。

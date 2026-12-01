@@ -36,13 +36,13 @@ final class Geofence: NSObject, ObservableObject, @preconcurrency CLLocationMana
 
     /// 通知のボタンを登録する。起動のたびに呼ぶ。
     static func registerNotificationActions() {
-        let punch = UNNotificationAction(identifier: punchAction, title: "打刻する", options: [.foreground])
-        let done = UNNotificationAction(identifier: doneAction, title: "打刻済み", options: [])
+        let punch = UNNotificationAction(identifier: punchAction, title: String(localized: "打刻する"), options: [.foreground])
+        let done = UNNotificationAction(identifier: doneAction, title: String(localized: "打刻済み"), options: [])
         UNUserNotificationCenter.current().setNotificationCategories([
             UNNotificationCategory(identifier: exitCategory, actions: [punch, done], intentIdentifiers: []),
             UNNotificationCategory(identifier: AlarmScheduler.noteCategory, actions: [
-                UNNotificationAction(identifier: AlarmScheduler.punchAction, title: "打刻する", options: [.foreground]),
-                UNNotificationAction(identifier: AlarmScheduler.snoozeAction, title: "スヌーズ", options: []),
+                UNNotificationAction(identifier: AlarmScheduler.punchAction, title: String(localized: "打刻する"), options: [.foreground]),
+                UNNotificationAction(identifier: AlarmScheduler.snoozeAction, title: String(localized: "スヌーズ"), options: []),
             ], intentIdentifiers: []),
         ])
     }
@@ -135,8 +135,8 @@ final class Geofence: NSObject, ObservableObject, @preconcurrency CLLocationMana
         guard Settings.geoEnabled, !todayIsOff, PunchLog.time(.end) == nil,
               cal.isDateInToday(fire), minutes >= Settings.geoExitAfter else { return }
         let content = UNMutableNotificationContent()
-        content.title = "退勤の打刻"
-        content.body = "職場を出ました。まだなら退勤を打刻してください。"
+        content.title = String(localized: "退勤の打刻")
+        content.body = String(localized: "職場を出ました。まだなら退勤を打刻してください。")
         content.sound = .default
         content.categoryIdentifier = Self.exitCategory
         let trigger = UNTimeIntervalNotificationTrigger(

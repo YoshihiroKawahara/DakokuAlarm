@@ -3,7 +3,9 @@ import EventKit
 struct PunchTime: Identifiable {
     enum Kind: String {
         case start, end
-        var label: String { self == .start ? "出勤" : "退勤" }
+        var label: String { self == .start ? String(localized: "出勤") : String(localized: "退勤") }
+        /// 打刻ページのボタンの表記。ページは日本語なので、画面の言語が何でも訳さない。
+        var siteLabel: String { self == .start ? "出勤" : "退勤" }
     }
     let date: Date
     let kind: Kind
@@ -191,7 +193,7 @@ enum Planner {
             }
             .map { e in
                 let key = Overrides.eventKey(e)
-                return DayEvent(id: key, title: e.title ?? "（無題）", start: e.startDate, end: e.endDate,
+                return DayEvent(id: key, title: e.title ?? String(localized: "（無題）"), start: e.startDate, end: e.endDate,
                                 color: e.calendar.cgColor, counted: manualEvents[key] ?? countsByDefault(e))
             }
             .sorted { $0.start < $1.start }
@@ -203,24 +205,24 @@ enum Planner {
         var dayOff = false
         let autoReason: String
         if Settings.skipWeekends && cal.isDateInWeekend(dayStart) {
-            autoReason = "土日"
+            autoReason = String(localized: "土日")
             dayOff = true
         } else if Settings.skipHolidays, let holiday = all.first(where: isHoliday) {
-            autoReason = "祝日（\(holiday.title ?? "")）"
+            autoReason = String(localized: "祝日（\(holiday.title ?? "")）")
             dayOff = true
         } else if let trip = all.first(where: isTrip) {
-            autoReason = "\(trip.title ?? "出張")"
+            autoReason = trip.title ?? String(localized: "出張")
             dayOff = true
         } else if let first = counted.map(\.start).min(), let last = counted.map(\.end).max() {
             autoStart = first.addingTimeInterval(-Double(Settings.leadMinutes) * 60)
             autoEnd = last.addingTimeInterval(Double(Settings.trailMinutes) * 60)
-            autoReason = "予定から自動"
+            autoReason = String(localized: "予定から自動")
         } else if Settings.useFallback {
             autoStart = dayStart.addingTimeInterval(Double(Settings.fallbackStart) * 60)
             autoEnd = dayStart.addingTimeInterval(Double(Settings.fallbackEnd) * 60)
-            autoReason = "予定なし・いつもの時刻"
+            autoReason = String(localized: "予定なし・いつもの時刻")
         } else {
-            autoReason = "予定なし"
+            autoReason = String(localized: "予定なし")
         }
 
         var info = DayInfo(day: dayStart, start: autoStart, end: autoEnd, reason: autoReason, manual: nil,
@@ -234,11 +236,11 @@ enum Planner {
             if manual.work {
                 info.start = manual.start.map { dayStart.addingTimeInterval(Double($0) * 60) }
                 info.end = manual.end.map { dayStart.addingTimeInterval(Double($0) * 60) }
-                info.reason = "手動で勤務"
+                info.reason = String(localized: "手動で勤務")
             } else {
                 info.start = nil
                 info.end = nil
-                info.reason = "手動で休み"
+                info.reason = String(localized: "手動で休み")
             }
         }
         return info

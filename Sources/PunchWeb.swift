@@ -264,7 +264,7 @@ final class PunchWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         dialogOpen = true
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         if cancellable {
-            alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { [weak self] _ in
+            alert.addAction(UIAlertAction(title: String(localized: "キャンセル"), style: .cancel) { [weak self] _ in
                 self?.dialogOpen = false
                 done(false)
             })

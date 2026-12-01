@@ -83,8 +83,8 @@ private func timeText(_ date: Date) -> String {
 
 private func dayLabel(_ date: Date) -> String {
     let cal = Calendar.current
-    if cal.isDateInToday(date) { return "今日" }
-    if cal.isDateInTomorrow(date) { return "明日" }
+    if cal.isDateInToday(date) { return String(localized: "今日") }
+    if cal.isDateInTomorrow(date) { return String(localized: "明日") }
     return date.formatted(.dateTime.month().day().weekday())
 }
 
@@ -126,7 +126,7 @@ struct ContentView: View {
                     if let today = week.first { todayCard(today) }
                     if week.count > 1 { weekCard }
                     linksCard
-                    Text("アラームはアプリを開いたときに7日先まで決め直します。最終更新 \(lastRefreshed?.formatted(.dateTime.month().day().hour().minute()) ?? "なし")")
+                    Text("アラームはアプリを開いたときに7日先まで決め直します。最終更新 \(lastRefreshed?.formatted(.dateTime.month().day().hour().minute()) ?? String(localized: "なし"))")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -321,7 +321,7 @@ struct ContentView: View {
         .contentShape(Rectangle())
     }
 
-    private func timeChip(_ label: String, _ date: Date?) -> some View {
+    private func timeChip(_ label: LocalizedStringKey, _ date: Date?) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
             Text(label).font(.caption2).foregroundStyle(.secondary)
             Text(date.map(timeText) ?? "—").monospacedDigit()
@@ -374,7 +374,7 @@ struct ContentView: View {
         .background(cardBackground, in: RoundedRectangle(cornerRadius: 20))
     }
 
-    private func notice(_ text: String, icon: String, action: String, perform: @escaping () -> Void) -> some View {
+    private func notice(_ text: LocalizedStringKey, icon: String, action: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).foregroundStyle(.orange)
             Text(text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
@@ -696,7 +696,7 @@ struct WorkplaceSettings: View {
                 }
                 Button("職場を追加", systemImage: "plus") {
                     // 初期位置は本郷キャンパス。地図で動かす。
-                    editing = Workplace(name: places.isEmpty ? "職場" : "職場 \(places.count + 1)",
+                    editing = Workplace(name: places.isEmpty ? String(localized: "職場") : String(localized: "職場 \(places.count + 1)"),
                                         latitude: 35.7127, longitude: 139.7621, radius: 200)
                 }
             }
@@ -945,7 +945,7 @@ struct PunchScreen: View {
                 step(1, "VPN に接続",
                      flow.vpnUp ? "接続済み" : "UTokyo Wi-Fi なら不要です。Cisco アプリが開くので、つながったら自分でこのアプリに戻ってください。",
                      done: flow.vpnUp, highlight: !flow.vpnUp) { flow.connectVPN() }
-                step(2, "打刻ページを開く", "「\(flow.kind.label)」のボタンを押します。",
+                step(2, "打刻ページを開く", "「\(flow.kind.siteLabel)」のボタンを押します。",
                      done: false, highlight: flow.vpnUp) { flow.open(Settings.punchURL) }
                 step(3, "VPN を切断", "打刻を検知すると自動で切断します。",
                      done: false, highlight: false) { end(.disconnect) }
@@ -987,7 +987,7 @@ struct PunchScreen: View {
 
             if let kind = web.punched {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("\(kind.label)を打刻しました。5秒後に\(flow.vpnUp ? " VPN を切断します" : "閉じます")。",
+                    Label(flow.vpnUp ? "\(kind.label)を打刻しました。5秒後に VPN を切断します。" : "\(kind.label)を打刻しました。5秒後に閉じます。",
                           systemImage: "checkmark.circle.fill")
                         .font(.footnote)
                     HStack {
@@ -1055,7 +1055,7 @@ struct PunchScreen: View {
     }
 
     private var pageTitle: String {
-        ([Settings.punchPage] + Settings.otherPages).first { $0.url == flow.page }?.title ?? "ページ"
+        ([Settings.punchPage] + Settings.otherPages).first { $0.url == flow.page }?.title ?? String(localized: "ページ")
     }
 
     private var vpnPill: some View {
@@ -1067,7 +1067,7 @@ struct PunchScreen: View {
             .background((flow.vpnUp ? Color.green : Color.gray).opacity(0.18), in: Capsule())
     }
 
-    private func step(_ number: Int, _ title: String, _ detail: String,
+    private func step(_ number: Int, _ title: LocalizedStringKey, _ detail: LocalizedStringKey,
                       done: Bool, highlight: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {

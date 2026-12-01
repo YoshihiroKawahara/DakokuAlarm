@@ -68,7 +68,7 @@ final class PunchFlow: ObservableObject {
 
     func connectVPN() {
         guard !Settings.vpnName.isEmpty else {
-            message = "設定で VPN の接続名を入力してください。"
+            message = String(localized: "設定で VPN の接続名を入力してください。")
             return
         }
         closeWhenDown = false
@@ -100,7 +100,7 @@ final class PunchFlow: ObservableObject {
         Task {
             try? await Task.sleep(for: .seconds(3))
             tick()
-            if vpnUp { message = "VPN を切断できていないようです。Cisco アプリで状態を確認してください。" }
+            if vpnUp { message = String(localized: "VPN を切断できていないようです。Cisco アプリで状態を確認してください。") }
         }
     }
 
@@ -126,7 +126,7 @@ final class PunchFlow: ObservableObject {
         UIApplication.shared.open(url) { [weak self] ok in
             guard !ok else { return }
             Task { @MainActor in
-                self?.message = "Cisco Secure Client を開けませんでした。インストールと「外部制御」の設定を確認してください。"
+                self?.message = String(localized: "Cisco Secure Client を開けませんでした。インストールと「外部制御」の設定を確認してください。")
             }
         }
     }

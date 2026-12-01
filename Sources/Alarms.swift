@@ -41,8 +41,8 @@ enum AlarmScheduler {
     }
 
     private static func title(_ time: PunchTime) -> String {
-        time.isArrival ? "職場に到着・\(time.label)の打刻"
-            : time.isRetry ? "\(time.label)の打刻がまだです" : "\(time.label)の打刻"
+        time.isArrival ? String(localized: "職場に到着・\(time.label)の打刻")
+            : time.isRetry ? String(localized: "\(time.label)の打刻がまだです") : String(localized: "\(time.label)の打刻")
     }
 
     static func authorize() async -> Bool {
@@ -69,7 +69,7 @@ enum AlarmScheduler {
             for time in times {
                 let content = UNMutableNotificationContent()
                 content.title = title(time)
-                content.body = "長押しで「打刻する」か「スヌーズ」を選べます。"
+                content.body = String(localized: "長押しで「打刻する」か「スヌーズ」を選べます。")
                 content.sound = Settings.soundFile(Settings.alarmSound, kind: time.kind, retry: time.isRetry)
                     .map { UNNotificationSound(named: UNNotificationSoundName("\($0).wav")) } ?? .default
                 content.categoryIdentifier = noteCategory
