@@ -14,6 +14,8 @@ final class PunchFlow: ObservableObject {
     /// アプリ内ブラウザで開くページ。request が増えるたびに読み込み直す。
     @Published var page: URL = Settings.punchURL
     @Published var request = 0
+    /// この打刻画面を出してから、打刻ページを開いたか。閉じるときに「打刻済みにするか」を聞くのに使う。
+    @Published var openedPunch = false
 
     private var timer: Timer?
     private var closeWhenDown = false
@@ -42,6 +44,7 @@ final class PunchFlow: ObservableObject {
         }
         self.kind = kind ?? PunchLog.suggested
         showWeb = false
+        openedPunch = false
         closeWhenDown = false
         vpnUp = Self.vpnIsUp
         isPresented = true
@@ -55,6 +58,7 @@ final class PunchFlow: ObservableObject {
     func open(_ url: URL) {
         if !isPresented { start() }
         page = url
+        if url == Settings.punchURL { openedPunch = true }
         showWeb = true
         request += 1
     }

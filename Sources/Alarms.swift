@@ -3,6 +3,7 @@ import AlarmKit
 import AppIntents
 import BackgroundTasks
 import SwiftUI
+import UserNotifications
 
 struct PunchMetadata: AlarmMetadata {}
 
@@ -18,14 +19,36 @@ struct OpenPunchIntent: LiveActivityIntent {
     init(kind: PunchTime.Kind) { self.kind = kind.rawValue }
 
     func perform() async throws -> some IntentResult {
-        Settings.pendingPunch = kind
-        await MainActor.run { NotificationCenter.default.post(name: .punchRequested, object: nil) }
+        await AlarmScheduler.punchChosen(PunchTime.Kind(rawValue: kind) ?? PunchLog.suggested)
         return .result()
     }
 }
 
 enum AlarmScheduler {
+    /// マナーモードに従う設定のときに使う、通知の種類とボタン。
+    static let noteCategory = "dakoku.alarm"
+    static let notePrefix = "dakoku.alarm."
+    static let punchAction = "punch"
+    static let snoozeAction = "snooze"
+
+    /// アラームや通知で「打刻する」が選ばれたとき。今日のその種類の再通知をやめて、打刻画面を開く。
+    @MainActor
+    static func punchChosen(_ kind: PunchTime.Kind) async {
+        Settings.suppressRetry(kind)
+        Settings.pendingPunch = kind.rawValue
+        NotificationCenter.default.post(name: .punchRequested, object: nil)
+        await Refresher.reschedule()
+    }
+
+    private static func title(_ time: PunchTime) -> String {
+        time.isArrival ? "職場に到着・\(time.label)の打刻"
+            : time.isRetry ? "\(time.label)の打刻がまだです" : "\(time.label)の打刻"
+    }
+
     static func authorize() async -> Bool {
+        if Settings.followSilent {
+            return (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+        }
         let manager = AlarmManager.shared
         switch manager.authorizationState {
         case .authorized: return true
@@ -38,15 +61,37 @@ enum AlarmScheduler {
     static func replaceAll(with times: [PunchTime]) async {
         let manager = AlarmManager.shared
         for alarm in (try? manager.alarms) ?? [] { try? manager.cancel(id: alarm.id) }
+        let center = UNUserNotificationCenter.current()
+        let old = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(notePrefix) }
+        center.removePendingNotificationRequests(withIdentifiers: old)
+
+        if Settings.followSilent {
+            for time in times {
+                let content = UNMutableNotificationContent()
+                content.title = title(time)
+                content.body = "長押しで「打刻する」か「スヌーズ」を選べます。"
+                content.sound = Settings.soundFile(Settings.alarmSound, kind: time.kind, retry: time.isRetry)
+                    .map { UNNotificationSound(named: UNNotificationSoundName("\($0).wav")) } ?? .default
+                content.categoryIdentifier = noteCategory
+                content.userInfo = ["kind": time.kind.rawValue]
+                let trigger = UNTimeIntervalNotificationTrigger(
+                    timeInterval: max(1, time.date.timeIntervalSinceNow), repeats: false)
+                try? await center.add(
+                    UNNotificationRequest(identifier: notePrefix + time.id, content: content, trigger: trigger))
+            }
+            return
+        }
 
         for time in times {
             let sound: AlertConfiguration.AlertSound =
                 Settings.soundFile(Settings.alarmSound, kind: time.kind, retry: time.isRetry)
                     .map { .named("\($0).wav") } ?? .default
+            // 止めても、あとで再通知が鳴るアラームは「スヌーズ」と出す。「打刻する」を選ぶと再通知は鳴らない。
+            let snoozes = Settings.repeatAlarm && !time.isRetry && !time.isArrival
             let alert = AlarmPresentation.Alert(
-                title: time.isArrival ? "職場に到着・\(time.label)の打刻"
-                    : time.isRetry ? "\(time.label)の打刻がまだです" : "\(time.label)の打刻",
-                stopButton: AlarmButton(text: "あとで", textColor: .white, systemImageName: "xmark"),
+                title: LocalizedStringResource(stringLiteral: title(time)),
+                stopButton: AlarmButton(text: snoozes ? "スヌーズ" : "あとで", textColor: .white,
+                                        systemImageName: snoozes ? "zzz" : "xmark"),
                 secondaryButton: AlarmButton(text: "打刻する", textColor: .white, systemImageName: "clock.badge.checkmark"),
                 secondaryButtonBehavior: .custom)
             let attributes = AlarmAttributes<PunchMetadata>(

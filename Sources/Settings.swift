@@ -52,6 +52,9 @@ enum Settings {
             "skipHolidays": true,
             "geoEnabled": false,
             "geoExitAfter": 16 * 60,
+            "geoEnterDelay": 0,
+            "geoExitDelay": 15,
+            "followSilent": false,
             "useFallback": false,
             "fallbackStart": 8 * 60 + 50,
             "fallbackEnd": 18 * 60,
@@ -64,6 +67,16 @@ enum Settings {
     }
 
     static var repeatAlarm: Bool { d.bool(forKey: "repeatAlarm") }
+    /// マナーモードや集中モードに従うか。AlarmKit のアラームは消音中でも必ず鳴るので、
+    /// 従う場合は全画面のアラームをやめて、ふつうの通知で知らせる。
+    static var followSilent: Bool { d.bool(forKey: "followSilent") }
+    /// アラームで「打刻する」を選んだ日は、その種類の再通知（スヌーズ）を鳴らさない。
+    static func retrySuppressed(_ kind: PunchTime.Kind) -> Bool {
+        d.string(forKey: "retryOff.\(kind.rawValue)") == Overrides.key(Date())
+    }
+    static func suppressRetry(_ kind: PunchTime.Kind) {
+        d.set(Overrides.key(Date()), forKey: "retryOff.\(kind.rawValue)")
+    }
     /// パソコン用のページを、画面幅に縮めずに等倍で見せるか。
     static var webZoomed: Bool {
         get { d.bool(forKey: "webZoomed") }
@@ -104,8 +117,10 @@ enum Settings {
     static var geoEnabled: Bool { d.bool(forKey: "geoEnabled") }
     /// この時刻（0時からの分）より前に職場を出ても、退勤は促さない。
     static var geoExitAfter: Int { d.integer(forKey: "geoExitAfter") }
+    /// 職場に入ってから促すまでの分数。その間に出れば促さない。
+    static var geoEnterDelay: Int { d.integer(forKey: "geoEnterDelay") }
     /// 職場を出てから促すまでの分数。その間に戻れば促さない。
-    static let geoExitDelay = 15
+    static var geoExitDelay: Int { d.integer(forKey: "geoExitDelay") }
     static var workplaces: [Workplace] {
         get { d.data(forKey: "workplaces").flatMap { try? JSONDecoder().decode([Workplace].self, from: $0) } ?? [] }
         set { d.set(try? JSONEncoder().encode(newValue), forKey: "workplaces") }

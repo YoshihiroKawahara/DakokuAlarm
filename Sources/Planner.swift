@@ -165,7 +165,8 @@ enum Planner {
                 if date > now { out.append(PunchTime(date: date, kind: kind)) }
                 // 再通知は直近2日分だけ予約する（打刻すれば消える）。
                 let retry = date.addingTimeInterval(Double(Settings.retryMinutes) * 60)
-                if Settings.repeatAlarm && offset < 2 && retry > now {
+                if Settings.repeatAlarm && offset < 2 && retry > now
+                    && !(offset == 0 && Settings.retrySuppressed(kind)) {
                     out.append(PunchTime(date: retry, kind: kind, isRetry: true))
                 }
             }

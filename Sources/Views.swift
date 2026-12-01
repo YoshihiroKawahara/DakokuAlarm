@@ -18,8 +18,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let action = response.actionIdentifier
+        let category = response.notification.request.content.categoryIdentifier
+        let kind = response.notification.request.content.userInfo["kind"] as? String
         DispatchQueue.main.async {
-            if action != UNNotificationDismissActionIdentifier { Geofence.shared.handleNotification(action: action) }
+            if action != UNNotificationDismissActionIdentifier {
+                Geofence.shared.handleNotification(action: action, category: category, kind: kind)
+            }
             completionHandler()
         }
     }
@@ -105,6 +109,7 @@ struct ContentView: View {
     @State private var editing: DayInfo?
     @State private var showRangeOff = false
     @AppStorage("vpnName") private var vpnName = ""
+    @AppStorage("introShown") private var introShown = false
 
     var body: some View {
         NavigationStack {
@@ -130,6 +135,13 @@ struct ContentView: View {
                 .padding(16)
             }
             .background(Color(.systemGroupedBackground))
+            // 最初に一度だけ、打刻の記録は自分で付ける必要があることを伝える。
+            .alert("打刻したら、自分で「打刻済み」にしてください",
+                   isPresented: Binding(get: { !introShown && !flow.isPresented }, set: { if !$0 { introShown = true } })) {
+                Button("分かった") { introShown = true }
+            } message: {
+                Text("このアプリは、就労管理システムに打刻できたかどうかを確かめられません。打刻画面を閉じるときの確認か、ホームの「…」で「打刻済み」にしてください。印を付けないと、打刻していてもアラームや職場の出入りの通知が続きます。")
+            }
             .navigationTitle("打刻アラーム")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -507,6 +519,7 @@ struct SettingsView: View {
     @AppStorage("excludeKeywords") private var excludeKeywords = "兼業"
     @AppStorage("repeatAlarm") private var repeatAlarm = true
     @AppStorage("alarmSound") private var alarmSound = ""
+    @AppStorage("followSilent") private var followSilent = false
 
     var body: some View {
         NavigationStack {
@@ -514,11 +527,17 @@ struct SettingsView: View {
                 Section {
                     Stepper("出勤: 最初の予定の \(leadMinutes) 分前", value: $leadMinutes, in: 0...60, step: 5)
                     Stepper("退勤: 最後の予定の \(trailMinutes) 分後", value: $trailMinutes, in: 0...120, step: 5)
-                    Toggle("打刻するまで \(Settings.retryMinutes) 分後にもう一度", isOn: $repeatAlarm)
+                    Toggle("スヌーズ: \(Settings.retryMinutes) 分後にもう一度", isOn: $repeatAlarm)
                 } header: {
                     Text("鳴らす時刻")
                 } footer: {
-                    Text("日ごとの変更は、ホームでその日をタップします。")
+                    Text("アラームで「スヌーズ」を選ぶと、\(Settings.retryMinutes) 分後にもう一度鳴ります。「打刻する」を選ぶと、もう鳴りません。日ごとの変更は、ホームでその日をタップします。")
+                }
+                Section {
+                    Toggle("マナーモードに従う", isOn: $followSilent)
+                        .onChange(of: followSilent) { _, _ in Task { _ = await AlarmScheduler.authorize() } }
+                } footer: {
+                    Text("オフのときは全画面のアラームで、マナーモードや集中モードでも音が鳴ります。オンにすると、アラームの代わりに通知で知らせ、音は iPhone の設定に従います。")
                 }
                 Section {
                     NavigationLink("対象のカレンダー") { CalendarPicker() }
@@ -639,6 +658,8 @@ struct WorkplaceSettings: View {
     @ObservedObject private var geo = Geofence.shared
     @AppStorage("geoEnabled") private var enabled = false
     @AppStorage("geoExitAfter") private var exitAfter = 16 * 60
+    @AppStorage("geoEnterDelay") private var enterDelay = 0
+    @AppStorage("geoExitDelay") private var exitDelay = 15
     @State private var places = Settings.workplaces
     @State private var editing: Workplace?
 
@@ -654,7 +675,7 @@ struct WorkplaceSettings: View {
                     }
                 }
             } footer: {
-                Text("職場に入ったとき、出勤がまだなら全画面のアラームで知らせます（1日1回）。職場を出て\(Settings.geoExitDelay)分戻らず、退勤がまだなら通知で知らせます。休みの日は何もしません。\n打刻したかどうかは、このアプリでの打刻と「打刻済み」の印で判断します。パソコンで打刻した日は促されます。\n位置は出入りの判定にだけ使います。測位を続けることはなく、記録も送信もしません。")
+                Text("職場に入ったとき、出勤がまだならアラームで知らせます（1日1回）。職場を出たまま戻らず、退勤がまだなら通知で知らせます。出勤済みなら入っても、退勤済みなら出ても、何もしません。休みの日も何もしません。\n打刻したかどうかは、このアプリでの打刻と「打刻済み」の印で判断します。パソコンで打刻した日は促されます。\n位置は出入りの判定にだけ使います。測位を続けることはなく、記録も送信もしません。")
             }
             Section("職場") {
                 ForEach(places) { place in
@@ -678,6 +699,14 @@ struct WorkplaceSettings: View {
                     editing = Workplace(name: places.isEmpty ? "職場" : "職場 \(places.count + 1)",
                                         latitude: 35.7127, longitude: 139.7621, radius: 200)
                 }
+            }
+            Section {
+                Stepper(enterDelay == 0 ? "入ったら: すぐ" : "入ったら: \(enterDelay) 分後", value: $enterDelay, in: 0...30, step: 1)
+                Stepper(exitDelay == 0 ? "出たら: すぐ" : "出たら: \(exitDelay) 分後", value: $exitDelay, in: 0...60, step: 5)
+            } header: {
+                Text("促すまでの時間")
+            } footer: {
+                Text("この時間がたつ前に出たり戻ったりしたときは、促しません。iPhone が出入りに気づくまでに、これとは別に数分かかることがあります。")
             }
             Section {
                 DatePicker("退勤を促し始める時刻", selection: Binding(
@@ -839,10 +868,21 @@ struct PunchScreen: View {
     @EnvironmentObject private var flow: PunchFlow
     @StateObject private var web = PunchWebModel()
     @State private var countdown: Task<Void, Never>?
+    /// 閉じる前に「打刻済みにしていいか」を聞いているか。answer で pendingEnd の終わり方へ進む。
+    @State private var asking = false
+    @State private var pendingEnd = Ending.close
+
+    private enum Ending { case close, disconnect }
 
     var body: some View {
         Group {
             if flow.showWeb { webPage } else { panel }
+        }
+        .alert("\(flow.kind.label)を打刻済みにしていいですか？", isPresented: $asking) {
+            Button("打刻済みにする") { answer(true) }
+            Button("まだ打刻していない", role: .cancel) { answer(false) }
+        } message: {
+            Text("打刻できたかどうかは、このアプリからは確かめられません。打刻済みにすると、今日の\(flow.kind.label)のアラームと通知を止めます。")
         }
         .onChange(of: flow.request, initial: true) { _, _ in
             if flow.showWeb { web.load(flow.page) }
@@ -850,6 +890,7 @@ struct PunchScreen: View {
         .onChange(of: flow.showWeb, initial: true) { _, show in AppDelegate.allowLandscape = show }
         .onChange(of: web.punched) { _, kind in
             guard let kind else { return }
+            flow.kind = kind
             PunchLog.set(kind, Date())
             Task { await Refresher.reschedule() }       // 今日の残りのアラームと再通知を消す
             countdown = Task {
@@ -869,7 +910,7 @@ struct PunchScreen: View {
     private var panel: some View {
         VStack(spacing: 0) {
             HStack {
-                Button { flow.close() } label: {
+                Button { end(.close) } label: {
                     Image(systemName: "xmark")
                         .font(.headline)
                         .frame(width: 44, height: 44)
@@ -907,7 +948,7 @@ struct PunchScreen: View {
                 step(2, "打刻ページを開く", "「\(flow.kind.label)」のボタンを押します。",
                      done: false, highlight: flow.vpnUp) { flow.open(Settings.punchURL) }
                 step(3, "VPN を切断", "打刻を検知すると自動で切断します。",
-                     done: false, highlight: false) { disconnect() }
+                     done: false, highlight: false) { end(.disconnect) }
                 Button("打刻できなかった場合は、自己申告で登録") { flow.open(flow.selfReportURL) }
                     .font(.footnote)
                     .padding(.top, 4)
@@ -1054,7 +1095,30 @@ struct PunchScreen: View {
 
     /// 終わり方。VPN がつながっていれば切断し、そうでなければ（UTokyo Wi-Fi など）そのまま閉じる。
     private func finish() {
-        if flow.vpnUp { disconnect() } else { close() }
+        end(flow.vpnUp ? .disconnect : .close)
+    }
+
+    /// 打刻ページを開いたのに記録がまだなら、終える前に「打刻済みにしていいか」を聞く。
+    private func end(_ how: Ending) {
+        countdown?.cancel()
+        if flow.openedPunch && PunchLog.time(flow.kind) == nil {
+            pendingEnd = how
+            asking = true
+        } else {
+            perform(how)
+        }
+    }
+
+    private func answer(_ punched: Bool) {
+        if punched {
+            PunchLog.set(flow.kind, Date())
+            Task { await Refresher.reschedule() }
+        }
+        perform(pendingEnd)
+    }
+
+    private func perform(_ how: Ending) {
+        if how == .close { close() } else { disconnect() }
     }
 
     private func close() {
